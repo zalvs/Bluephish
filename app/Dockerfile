@@ -13,7 +13,7 @@
 # compiled dependencies arrive months after it; 3.14 has had a year of patch
 # releases and has security support until 2030. Moving to the next minor is a
 # migration of its own (docs/devsecops.md), not a Dependabot bump.
-FROM python:3.14-slim-trixie@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 WORKDIR /root/thephish
 
