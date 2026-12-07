@@ -523,11 +523,64 @@ function toggle_theme(){
 	apply_theme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 }
 
+/* O degrau do shell (largo, compacto, gaveta) é decidido pelo CSS, numa consulta
+ * de contêiner em rem sobre o .app, e publicado em --shell-mode no #conteudo. O
+ * JS lê de lá em vez de repetir os números: um matchMedia em px não enxergaria o
+ * controle aA, que é justamente o que fazia a tela quebrar no tamanho grande. */
+function shell_mode(){
+	let main = $("conteudo");
+	if (!main){ return "wide"; }
+	let mode = window.getComputedStyle(main).getPropertyValue("--shell-mode").trim();
+	return mode || "wide";
+}
+
+function sidebar_pref(){
+	try {
+		// As chaves levam a marca, e a marca mudou duas vezes; só a primeira é
+		// gravada, as antigas são lidas para ninguém perder a escolha
+		for (let brand of PREF_BRANDS){
+			let value = window.localStorage.getItem(brand + ".sidebar");
+			if (value){ return value; }
+		}
+	} catch (e) { /* private mode */ }
+	return null;
+}
+
+function set_sidebar_open(open){
+	show($("sidebar"), open);
+	show($("rail"), !open);
+}
+
 function toggle_sidebar(){
 	let collapsed = !$("sidebar").classList.contains("hidden");
-	show($("sidebar"), !collapsed);
-	show($("rail"), collapsed);
+	set_sidebar_open(!collapsed);
+	// Na gaveta, abrir e fechar é navegação, não preferência: gravar "fechado"
+	// aqui faria o menu sumir da próxima vez que a conta abrisse num monitor largo
+	if (shell_mode() === "drawer"){ return; }
 	try { window.localStorage.setItem(PREF_BRANDS[0] + ".sidebar", collapsed ? "closed" : "open"); } catch (e) { /* private mode */ }
+}
+
+/* Fecha a gaveta, se for gaveta e estiver aberta. Devolve se fechou, para o Esc
+ * saber que já gastou a tecla */
+function close_drawer(){
+	if (shell_mode() !== "drawer" || $("sidebar").classList.contains("hidden")){ return false; }
+	set_sidebar_open(false);
+	return true;
+}
+
+/* Reaplica o menu quando o degrau muda — janela redimensionada, zoom, aA. Só age
+ * na troca de degrau, para não brigar com quem acabou de abrir ou fechar o menu.
+ * Entrar na gaveta fecha o menu (aberto, ele cobriria o conteúdo); sair dela
+ * volta à preferência gravada, ou, sem preferência, aberto só no degrau largo. */
+let shell_mode_applied = null;
+function sync_shell(){
+	let mode = shell_mode();
+	if (mode === shell_mode_applied){ return; }
+	shell_mode_applied = mode;
+	if (mode === "drawer"){ set_sidebar_open(false); return; }
+	let pref = sidebar_pref();
+	if (pref === "closed" || pref === "open"){ set_sidebar_open(pref === "open"); return; }
+	set_sidebar_open(mode === "wide");
 }
 
 function toggle_profile_menu(element, event){
@@ -599,6 +652,9 @@ function set_scale(name, announce){
 	// Só anuncia quando alguém escolheu; na carga inicial calaria em cima da
 	// leitura do título da página
 	if (announce !== false){ announce_live("Texto " + SCALE_NAMES[name]); }
+	// O aA muda o rem, e o degrau do shell é em rem: trocar o tamanho pode
+	// trocar de degrau sem a janela ter mudado
+	sync_shell();
 }
 
 function cycle_scale(){
@@ -790,6 +846,8 @@ function first_visible_tab(kind){
 }
 
 function show_view(view){
+	// Escolher uma tela na gaveta é ir para ela: a gaveta fecha e mostra a tela
+	close_drawer();
 	if (current_identity && !can_see(view)){ return; }
 	let previous_view = current_view;
 	current_view = view;
@@ -1095,6 +1153,8 @@ function load_identity(){
 		// Bloquear altera um sistema de terceiro. Um botão visível que responde 403
 		// é pior do que botão nenhum — ele sugere que a ação existe para quem olha.
 		show($("caseBlockBtn"), can_see("action.block"));
+		// Expurgar é de admin ou acima (o servidor impõe; aqui só não se oferece)
+		show($("casePurgeBtn"), can_see("action.purge"));
 		show($("phishBlockBtn"), can_see("action.block"));
 		// Só pede a configuração que esta conta pode ler: cada leitura é de uma aba
 		if (can_see("config.auto")){
@@ -1670,11 +1730,13 @@ function clear_selection(){
  *
  * That view is rendered by the server (email_render.py) into markup that cannot
  * act, and shown here inside an iframe with an empty `sandbox` attribute: no
- * scripts, no same-origin, no forms, no navigation. The frame is `srcdoc`, so it
- * also inherits this page's CSP — `script-src 'self'` and `img-src 'self' data:`
- * — which happens to be exactly the right policy for hostile mail: inline images
- * that arrived with the message render, anything that would touch the network
- * does not. Three layers, none of them load-bearing alone.
+ * scripts, no same-origin, no forms, no navigation. The document inside comes
+ * from the server too (email_frame.py), with a CSP written for it: images only
+ * as data URIs, no script, no connection — and the email's own inline styles,
+ * which this page's policy refuses. It was a `srcdoc` once, and a srcdoc
+ * inherits this page's CSP: when style-src lost 'unsafe-inline', every email
+ * went on rendering in Times with no colour, without an error anywhere. Three
+ * layers, none of them load-bearing alone.
  *
  * It is fetched on the click that asks for it. Carrying it on the listing would
  * mean base64 logos and attachment hashes for every unread email in the mailbox,
@@ -1689,57 +1751,18 @@ let preview_images_uid = null;    // remote images being fetched for this email
 let preview_frame_expanded = false;
 let preview_urls_visible = false; // "Mostrar URLs": desligado a cada e-mail aberto
 
-// Base stylesheet injected into the sandboxed document. The email is drawn on
-// white whatever theme the console is in, because "as delivered" means as the
-// recipient saw it and every mail client on earth is white here. The rest gives
-// the sanitizer's marks something to look like.
-// Função e não constante: o texto do marcador de imagem bloqueada depende do
-// idioma, que só é conhecido depois de o i18n.js iniciar
-function preview_frame_css(){
-	return [
-	"html{background:#fff}",
-	"body{margin:0;padding:18px;background:#fff;color:#16181d;",
-	"font:14px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;",
-	"word-break:break-word;overflow-wrap:anywhere}",
-	"img{max-width:100%;height:auto}",
-	"table{max-width:100%}",
-	/* Links do not navigate, so they must not look like they would */
-	"a{color:#0b57d0;text-decoration:underline;cursor:default}",
-	/* The destination, printed next to the text — only while "Mostrar URLs" is on.
-	 * Por padrão a mensagem aparece como a caixa de e-mail a mostraria: o botão é
-	 * quem decide se o destino de cada link é impresso ao lado dele.
-	 *
-	 * It carries its own background and its own colour rather than inheriting:
-	 * the sender chose what is behind it, and the first version of this put dark
-	 * red text on a red call-to-action button, which is the one place in the
-	 * message where reading the real URL matters most. inline-block also keeps
-	 * the parent's underline and weight from bleeding into it. */
-	"body.show-urls .bp-link::after{content:attr(data-url);display:inline-block;margin-left:5px;",
-	"padding:1px 5px;border-radius:3px;background:#fff;border:1px solid #d7dae0;",
-	"font:400 11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#3c4043;",
-	"text-decoration:none;word-break:break-all;max-width:100%;vertical-align:middle}",
-	/* The text names one site and the destination is another */
-	"body.show-urls .bp-mismatch{background:#fdecea;box-shadow:0 0 0 1px #e8a5a0;border-radius:3px}",
-	"body.show-urls .bp-mismatch::after{background:#fff;border-color:#dd8e86;color:#a8342a;font-weight:600}",
-	/* O que fica no lugar de uma imagem que não pôde ser trazida. Diz o host e o
-	 * motivo em vez de deixar um buraco: um retângulo vazio não se distingue de
-	 * um e-mail que não tinha imagem nenhuma ali */
-	".bp-blocked,.bp-missing{display:inline-block;padding:5px 9px;border-radius:5px;",
-	"border:1px dashed #b9bec7;background:#f3f4f6;color:#5f6368;",
-	"font:11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;max-width:100%}",
-	".bp-blocked::before{content:'" + t("imagem remota não carregada ·").replace(/['"\\\n<>{};]/g, "") + " '}",
-	".bp-missing{border-style:dotted}"
-].join("");
-}
-
-/* O documento do iframe. `urls_visible` liga o destino impresso ao lado de cada
- * link (CSS `body.show-urls`): é uma classe no <body> do srcdoc, e não script —
- * o frame é sandbox sem allow-scripts e herda a CSP desta página. */
-function frame_document(html, urls_visible){
-	return "<!doctype html><html><head><meta charset=\"utf-8\">"
-		+ "<style>" + preview_frame_css() + "</style></head><body"
-		+ (urls_visible ? " class=\"show-urls\"" : "") + ">"
-		+ html + "</body></html>";
+/* O documento de cada iframe "como foi entregue" vem do servidor (email_frame.py),
+ * com CSP própria, por um token que a rota de render entregou junto do payload.
+ * Era srcdoc montado aqui, e um srcdoc herda a CSP desta página — que desde que o
+ * style-src perdeu 'unsafe-inline' recusa todo estilo inline: o e-mail saía em
+ * Times, sem cor nem layout. `urls` liga o destino impresso ao lado de cada link
+ * (CSS `body.show-urls` do documento); `lang` só traduz o rótulo da imagem
+ * bloqueada. Sem token (e-mail sem HTML), a moldura fica em branco. */
+function frame_src(token, urls_visible){
+	if (!token){ return "about:blank"; }
+	return "/email-frame/" + encodeURIComponent(token)
+		+ "?urls=" + (urls_visible ? "1" : "0")
+		+ (document.documentElement.getAttribute("lang") === "en" ? "&lang=en" : "");
 }
 
 function sync_urls_button(button, visible){
@@ -1825,7 +1848,7 @@ function reset_preview_visual(){
 	preview_frame_expanded = false;
 	preview_urls_visible = false;
 	sync_urls_button($("previewUrlsBtn"), false);
-	$("previewFrame").removeAttribute("srcdoc");
+	$("previewFrame").src = "about:blank";
 	$("previewFrameShell").classList.remove("expanded");
 	$("previewExpandBtn").textContent = "Expandir";
 	render_preview_mode();
@@ -1927,11 +1950,9 @@ function render_preview_visual(payload){
 
 	if (payload.html){
 		let frame = $("previewFrame");
-		// srcdoc rather than a src: the document has no origin of its own to be
-		// fetched from, inherits this page's CSP, and never touches the network.
-		// Assigned as a property — an attribute would be markup an attacker's
-		// content is being written into
-		frame.srcdoc = frame_document(payload.html, preview_urls_visible);
+		// From the server, with a CSP of its own (email_frame.py): a srcdoc would
+		// inherit this page's, which refuses every inline style of the message
+		frame.src = frame_src(payload.frame, preview_urls_visible);
 		show($("previewFrameShell"), true);
 		show($("previewVisualEmpty"), false);
 	} else {
@@ -2047,9 +2068,60 @@ function render_preview_attachments(list, box){
 		} else {
 			rows.push(el("span", {className: "absent", text: "SHA-256 não calculado — anexo acima do limite de tamanho"}));
 		}
+		if (item.preview){
+			rows.push(attachment_preview(item));
+		} else if (item.previewSkipped){
+			rows.push(el("span", {className: "absent", text: item.previewSkipped}));
+		}
 		box.appendChild(el("div", {className: "att-row"}, rows));
 	}
 	show(box, true);
+}
+
+/* O anexo para ver, montado pelo servidor (email_render._attachment_preview) e
+ * tão inerte quanto o corpo: imagem rasterizada como data URI (o tipo é o lido
+ * dos bytes, nunca SVG), página HTML pelo mesmo sanitizador do corpo no mesmo
+ * iframe sandbox sem scripts, texto como texto. O arquivo em si continua sem
+ * sair do contêiner — executável, PDF e compactado ficam só com o hash. */
+function attachment_preview(item){
+	let preview = item.preview;
+	if (preview.kind === "image"){
+		let img = el("img", {className: "att-image", title: "Clique para ampliar",
+			attrs: {alt: item.name, src: preview.src}});
+		img.onclick = function(){ img.classList.toggle("expanded"); };
+		return img;
+	}
+	if (preview.kind === "text"){
+		return el("pre", {className: "att-text mono",
+			text: preview.text + (preview.truncated ? "\n…" : "")});
+	}
+	if (preview.kind !== "html"){ return null; }
+
+	let frame = el("iframe", {attrs: {sandbox: "", referrerpolicy: "no-referrer",
+		title: "Anexo " + item.name + " como seria aberto"}});
+	// Como o corpo: documento servido com CSP própria (email_frame.py)
+	frame.src = frame_src(preview.frame, true);
+	let parts = [
+		el("div", {className: "frame-shell"}, [
+			el("div", {className: "frame-bar", text: "PÁGINA ANEXADA · sem scripts, formulário inerte, links desativados"}),
+			frame
+		])
+	];
+	// Fora do frame, onde o CSS da própria página não alcança para esconder: para
+	// onde o formulário envia é o indicador que o analista anota
+	if ((preview.formActions || []).length > 0){
+		parts.push(el("span", {className: "att-note alert mono",
+			text: "Formulário envia para: " + preview.formActions.join(" · ")}));
+	}
+	if (preview.scripts > 0){
+		parts.push(el("span", {className: "att-note",
+			text: "A página traz " + preview.scripts + " bloco(s) de script, que não rodam aqui — o que ela montaria por script não aparece."}));
+	}
+	if (preview.blockedCount > 0){
+		parts.push(el("span", {className: "att-note",
+			text: preview.blockedCount + " recurso(s) remoto(s) não carregado(s) de " + host_list(preview.blockedHosts)}));
+	}
+	return el("div", {className: "col", style: "gap:6px"}, parts);
 }
 
 /* The frame opens at a height that shows the top of the email and leaves the
@@ -2062,7 +2134,7 @@ function toggle_preview_urls(){
 	preview_urls_visible = !preview_urls_visible;
 	sync_urls_button($("previewUrlsBtn"), preview_urls_visible);
 	if (preview_rendered && preview_rendered.html){
-		$("previewFrame").srcdoc = frame_document(preview_rendered.html, preview_urls_visible);
+		$("previewFrame").src = frame_src(preview_rendered.frame, preview_urls_visible);
 	}
 }
 
@@ -3647,7 +3719,7 @@ function render_vault_status(vault){
 		warning = vault.keyError;
 	} else if (!vault.keyPresent){
 		warning = "Não há chave mestra em " + vault.keyFile + ": os segredos seguem em texto no configuration.json. "
-			+ "Rode o setup.sh (ele gera docker/secrets/master.key) e reinicie o contêiner.";
+			+ "Rode o docker/setup.sh (ele gera docker/secrets/master.key) e reinicie o contêiner.";
 	} else if (vault.unreadable){
 		warning = "Há segredo cifrado que não abre com a chave atual — a chave mestra foi trocada, ou o banco veio de outra instalação. "
 			+ "Enquanto isso, a configuração não é gravada, para não apagar esses segredos. Volte a chave anterior ou informe os segredos de novo.";
@@ -4305,10 +4377,10 @@ function wl_render_form(){
 		// Sem seletor de modo: regex é o único. O modo prefixo saiu da interface
 		// porque dava duas formas de escrever a mesma coisa, e a que testava mal
 		// era justamente a que parecia mais simples.
-		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 200px",
+		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 12.5rem",
 			attrs: {id: "wlHost", type: "text",
 				placeholder: "regex do host — ex.: (nf|rh)\\.empresa\\.com\\.br"}}));
-		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 200px",
+		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 12.5rem",
 			attrs: {id: "wlPath", type: "text",
 				placeholder: "regex do caminho — vazio = qualquer caminho"}}));
 	} else {
@@ -4318,11 +4390,11 @@ function wl_render_form(){
 			hash: "SHA-256 do anexo (64 caracteres)",
 			ip: "203.0.113.7 ou faixa 203.0.113.0/24"
 		}[wl_type];
-		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 260px",
+		host.appendChild(el("input", {className: "input mono", style: "flex:1 1 16.25rem",
 			attrs: {id: "wlValue", type: "text", placeholder: placeholder}}));
 	}
 
-	host.appendChild(el("input", {className: "input", style: "flex:1 1 200px",
+	host.appendChild(el("input", {className: "input", style: "flex:1 1 12.5rem",
 		attrs: {id: "wlReason", type: "text", placeholder: "motivo (ex.: contrato AgenciaX #4711)"}}));
 
 	// As três camadas de prazo. O padrão fica selecionado porque é o que impede
@@ -4336,10 +4408,10 @@ function wl_render_form(){
 		expiry.appendChild(option);
 	}
 	expiry.onchange = wl_toggle_expiry_fields;
-	host.appendChild(el("span", {className: "select-wrap", style: "flex:0 0 170px"}, [expiry]));
-	host.appendChild(el("input", {className: "input hidden", style: "flex:0 0 150px",
+	host.appendChild(el("span", {className: "select-wrap", style: "flex:0 0 10.625rem"}, [expiry]));
+	host.appendChild(el("input", {className: "input hidden", style: "flex:0 0 9.375rem",
 		attrs: {id: "wlExpiryDate", type: "date"}}));
-	host.appendChild(el("input", {className: "input hidden", style: "flex:1 1 200px",
+	host.appendChild(el("input", {className: "input hidden", style: "flex:1 1 12.5rem",
 		attrs: {id: "wlPermanentReason", type: "text",
 			placeholder: "justificativa da regra permanente (obrigatória)"}}));
 
@@ -4364,7 +4436,7 @@ function wl_render_tester(host){
 			el("button", {className: "btn quiet", text: "Testar", attrs: {type: "button"},
 				onClick: wl_test_url_pattern})
 		]),
-		el("textarea", {className: "input mono", style: "flex:1 1 100%;min-height:64px;resize:vertical",
+		el("textarea", {className: "input mono", style: "flex:1 1 100%;min-height:4rem;resize:vertical",
 			attrs: {id: "wlTestUrls", rows: "3",
 				placeholder: "cole uma URL por linha — as que você quer liberar\nhttps://nf.empresa.com.br/relatorios/2026\nhttps://rh.empresa.com.br/relatorios/agosto"}}),
 		el("div", {className: "col", style: "gap:4px", attrs: {id: "wlTestResults"}})
@@ -6112,8 +6184,12 @@ function audit_export(){
 
 function sync_audit_assistant(){
 	if (audit_ai.open === null){
-		// Abre sozinho só onde cabe ao lado da tabela; abaixo disso ele a cobriria
-		audit_ai.open = window.matchMedia("(min-width: 1281px)").matches;
+		// Abre sozinho só onde cabe ao lado da tabela; abaixo disso ele a cobriria.
+		// A mesma régua do CSS (@container shell (max-width: 80rem) em .pane.side),
+		// em rem sobre a largura do .app, para o aA mover os dois juntos
+		let rem = parseFloat(window.getComputedStyle(document.documentElement).fontSize) || 16;
+		let shell = document.querySelector(".app");
+		audit_ai.open = !!shell && shell.clientWidth / rem > 80;
 	}
 	let visible = audit_ai.open && current_view === "audit";
 	show($("auditAssistant"), visible);
@@ -6324,6 +6400,7 @@ function show_integr_tab(tab){
 	// abrir esta aba primeiro é um caminho normal
 	if (tab === "priorizacao" && scoring_factors.length === 0){ load_scoring(); }
 	if (tab === "bloqueio" && responder_registry.length === 0){ load_responders(); }
+	if (tab === "bloqueio" && purge_settings === null){ load_purge_settings(); }
 	if (tab === "tickets" && ticket_registry.length === 0){ load_tickets(); }
 	// Os conectores dividem a aba com os destinos nativos. Sem registro estático
 	// para comparar: a lista é toda do usuário, e uma lista vazia é
@@ -7387,10 +7464,10 @@ function add_connector_param(param){
 	secret.checked = !!param.isSecret;
 
 	let row = el("div", {className: "row", style: "gap:6px;align-items:center"}, [
-		el("span", {className: "select-wrap", style: "width:92px"}, [location]),
+		el("span", {className: "select-wrap", style: "width:5.75rem"}, [location]),
 		key,
 		value,
-		el("span", {className: "select-wrap", style: "width:96px"}, [type]),
+		el("span", {className: "select-wrap", style: "width:6rem"}, [type]),
 		el("label", {className: "row", style: "gap:4px;align-items:center", title: "Cifra o valor e o oculta do histórico"},
 			[secret, el("span", {className: "field-hint", text: "segredo"})]),
 		el("button", {className: "btn sm secondary", text: "×", attrs: {type: "button"},
@@ -7667,7 +7744,7 @@ function open_analyzer_modal(id){
 		let value = entry[field.key] != null ? entry[field.key] : field.default;
 		let range = el("input", {className: "grow", attrs: {id: "at_r_" + field.key}});
 		range.type = "range"; range.min = field.min; range.max = field.max; range.step = 1; range.value = value;
-		let number = el("input", {className: "input mono", style: "flex:0 0 84px;width:84px",
+		let number = el("input", {className: "input mono", style: "flex:0 0 5.25rem;width:5.25rem",
 			attrs: {id: "at_" + field.key}});
 		number.type = "number"; number.min = field.min; number.max = field.max; number.value = value;
 		range.oninput = function(){ number.value = range.value; };
@@ -7976,7 +8053,7 @@ function open_responder_modal(id){
 		let value = entry[field.key] != null ? entry[field.key] : field.default;
 		let range = el("input", {className: "grow", attrs: {id: "rs_r_" + field.key}});
 		range.type = "range"; range.min = field.min; range.max = field.max; range.step = 1; range.value = value;
-		let number = el("input", {className: "input mono", style: "flex:0 0 84px;width:84px",
+		let number = el("input", {className: "input mono", style: "flex:0 0 5.25rem;width:5.25rem",
 			attrs: {id: "rs_" + field.key}});
 		number.type = "number"; number.min = field.min; number.max = field.max; number.value = value;
 		range.oninput = function(){ number.value = range.value; };
@@ -8279,6 +8356,601 @@ function render_block_results(results){
 			el("span", {className: "field-hint", text: row.responderName + " · " + (row.detail || row.error)})
 		]));
 	}
+}
+
+/* ========================================================================== */
+/* Expurgar no EOP                                                            */
+/*                                                                            */
+/* O bloqueio barra a próxima mensagem; o expurgo tira das caixas as que já    */
+/* chegaram. A janela tem três passos e nenhum pula o anterior: indicadores e  */
+/* período, prévia com os números que o Defender devolveu, confirmação. Mudar  */
+/* qualquer escolha depois da prévia a descarta: o expurgo remedia exatamente  */
+/* as cópias daquela prévia, e a tela não pode mostrar números de outra busca. */
+/* ========================================================================== */
+
+const PURGE_DEFAULT_DAYS = "7";
+const DAY_MS = 86400000;
+// Folga no limite de 30 dias do Defender: entre a escolha da data e a chegada
+// da busca ao servidor o "agora" anda, e o início no limite exato seria recusado
+const PURGE_RETENTION_SLACK_MS = 10 * 60000;
+// Só estes endereços viram link: o servidor já filtra, e a tela não confia nisso
+const ACTION_CENTER = /^https:\/\/security\.microsoft\.com\//;
+
+let purge_options = null;
+let purge_case_ref = "";
+let purge_checked = [];
+let purge_preview = null;
+let purge_confirmed = false;
+let purge_request = 0;
+let purge_busy = false;
+let purge_settings = null;
+
+function purge_key(ioc){ return ioc.type + " " + ioc.value; }
+
+function format_int(value){ return Number(value).toLocaleString(ui_locale()); }
+
+// GET que devolve também a mensagem do servidor. get_json a descarta, e aqui
+// ela é o que diz por que a janela não abre (o caso não carregou, por exemplo)
+function fetch_json_result(url){
+	return fetch(url).then(function(r){
+		return r.json().then(function(data){ return {ok: r.ok, data: data}; })
+			.catch(function(){ return {ok: false, data: null}; });
+	}).catch(function(){ return {ok: false, data: null}; });
+}
+
+// Os marcados como IOC pela análise vêm primeiro: são os que justificam o
+// expurgo. Nenhum vem marcado — como no bloqueio, nada é expurgado por aceitar
+// o caso inteiro
+function purge_iocs(){
+	let iocs = ((purge_options && purge_options.iocs) || []).slice();
+	return iocs.sort(function(a, b){ return (b.ioc ? 1 : 0) - (a.ioc ? 1 : 0); });
+}
+
+function open_case_purge(){
+	if (!selected_case){ return; }
+	let case_ref = String(selected_case.ref);
+	purge_case_ref = case_ref;
+	purge_options = null;
+	purge_checked = [];
+	$("purgeSub").textContent = "observáveis de " + selected_case.label;
+	$("purgeDays").value = PURGE_DEFAULT_DAYS;
+	$("purgeStart").value = "";
+	$("purgeEnd").value = "";
+	show($("purgeStart"), false);
+	show($("purgeEnd"), false);
+	$("purgeResults").replaceChildren();
+	show($("purgeResults"), false);
+	discard_purge_preview();
+	render_purge();
+	set_status("purgeStatus", "carregando os indicadores do caso…");
+	open_modal("purgeModal");
+
+	fetch_json_result("api/cases/" + encodeURIComponent(case_ref) + "/purge").then(function(result){
+		// Outra janela de expurgo pode ter sido aberta enquanto esta carregava
+		if (purge_case_ref !== case_ref){ return; }
+		if (!result.ok || !result.data){
+			set_status("purgeStatus", (result.data && result.data.error)
+				|| "Não foi possível carregar os indicadores do caso.", "bad");
+			return;
+		}
+		purge_options = result.data;
+		if (purge_options.enabled){
+			set_status("purgeStatus", "");
+		} else {
+			set_status("purgeStatus", "O expurgo está desabilitado. Configure-o em Integrações → Bloqueio.", "bad");
+		}
+		render_purge();
+	});
+}
+
+function render_purge(){
+	let list = $("purgeIocRows");
+	let had_focus = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+	list.replaceChildren();
+	let iocs = purge_iocs();
+	let types = (purge_options && purge_options.types) || {};
+
+	if (purge_options && iocs.length === 0){
+		list.appendChild(el("span", {
+			className: "empty-note",
+			text: "Nenhum observável deste caso serve à busca. O expurgo procura por URL, domínio de URL e remetente."
+		}));
+	}
+
+	for (let ioc of iocs){
+		let key = purge_key(ioc);
+		let on = purge_checked.indexOf(key) !== -1;
+		let node = el("div", {
+			className: "row",
+			dataset: {key: key},
+			style: "gap:9px;padding:9px 10px;border-radius:8px;border:1px solid "
+				+ (on ? "var(--danger2)" : "var(--b1)") + ";background:" + (on ? "var(--danger-soft)" : "var(--s3)") + ";cursor:pointer",
+			onClick: function(){ toggle_purge_ioc(key); }
+		}, [
+			el("div", {className: "check" + (on ? " on" : "")}, [icon(CHECK_ICON, 9)]),
+			el("div", {className: "grow col", style: "gap:2px;min-width:0"}, [
+				el("span", {className: "mono truncate", title: ioc.value, text: ioc.value, style: "font-size:var(--fs-body);color:var(--t0)"}),
+				el("span", {className: "mono", text: types[ioc.type] || ioc.type, style: "font-size:var(--fs-micro);color:var(--t4)"}),
+				// O indicador veio de um e-mail escrito por quem atacou: um domínio
+				// legítimo citado nele vira observável. Avisa aqui e de novo na prévia
+				ioc.wide ? el("span", {className: "field-hint", text: ioc.wide, style: "color:var(--warn)"}) : null
+			]),
+			ioc.wide ? el("span", {className: "pill warn", text: "uso amplo"}) : null,
+			ioc.ioc ? el("span", {className: "pill bad", text: "IOC"}) : null
+		]);
+		make_operable(node, "checkbox");
+		sync_checked(node, on);
+		list.appendChild(node);
+		if (had_focus === key){ node.focus(); }
+	}
+
+	$("purgeCount").textContent = purge_checked.length > 0
+		? purge_checked.length + " de " + iocs.length + " selecionados"
+		: "";
+	$("purgePreviewBtn").disabled = !purge_options || !purge_options.enabled
+		|| purge_checked.length === 0 || purge_window() === null;
+}
+
+function toggle_purge_ioc(key){
+	let at = purge_checked.indexOf(key);
+	if (at === -1){
+		let most = (purge_options && purge_options.maxIocs) || 20;
+		if (purge_checked.length >= most){
+			set_status("purgeStatus", "Uma busca aceita até " + most + " indicadores.", "bad");
+			return;
+		}
+		purge_checked.push(key);
+	} else {
+		purge_checked.splice(at, 1);
+	}
+	discard_purge_preview();
+	render_purge();
+}
+
+// datetime-local quer a hora local sem fuso: "2026-12-07T14:30"
+function local_input_value(date){
+	let pad = function(n){ return String(n).padStart(2, "0"); };
+	return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+		+ "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
+
+function iso_utc(date){ return date.toISOString().replace(/\.\d{3}Z$/, "Z"); }
+
+// {days} ou {start, end} em UTC; null quando o período personalizado está
+// incompleto ou invertido. O servidor confere de novo, inclusive os 30 dias
+function purge_window(){
+	let days = $("purgeDays").value;
+	if (days !== "custom"){ return {days: Number(days)}; }
+	let start = new Date($("purgeStart").value);
+	let end = new Date($("purgeEnd").value);
+	if (isNaN(start.getTime()) || isNaN(end.getTime()) || start >= end){ return null; }
+	return {start: iso_utc(start), end: iso_utc(end)};
+}
+
+function purge_window_changed(){
+	let custom = $("purgeDays").value === "custom";
+	if (custom && !$("purgeStart").value){
+		let now = new Date();
+		let retention = (purge_options && purge_options.retentionDays) || 30;
+		let floor = local_input_value(new Date(now.getTime() - retention * DAY_MS + PURGE_RETENTION_SLACK_MS));
+		let ceiling = local_input_value(now);
+		for (let id of ["purgeStart", "purgeEnd"]){
+			$(id).min = floor;
+			$(id).max = ceiling;
+		}
+		$("purgeStart").value = local_input_value(new Date(now.getTime() - 7 * DAY_MS));
+		$("purgeEnd").value = ceiling;
+	}
+	show($("purgeStart"), custom);
+	show($("purgeEnd"), custom);
+	discard_purge_preview();
+	render_purge();
+}
+
+// Qualquer mudança depois da prévia a invalida na tela. O token dela segue no
+// servidor até vencer, mas sem botão que o use
+function discard_purge_preview(){
+	purge_request++;
+	// Limpa o status de uma prévia ou de uma busca em curso; o de "desabilitado"
+	// ou de caso que não carregou continua valendo
+	if (purge_preview || purge_busy){ set_status("purgeStatus", ""); }
+	purge_busy = false;
+	purge_preview = null;
+	purge_confirmed = false;
+	$("purgePreview").replaceChildren();
+	show($("purgePreview"), false);
+	show($("purgeConfirmRow"), false);
+	$("purgeConfirm").classList.remove("on");
+	sync_checked($("purgeConfirm"), false);
+	show($("purgeRunBtn"), false);
+}
+
+function run_purge_preview(){
+	if (!purge_options || !purge_options.enabled){ return; }
+	let span = purge_window();
+	if (!span){
+		set_status("purgeStatus", "Informe um início anterior ao fim.", "bad");
+		return;
+	}
+	let picked = purge_iocs().filter(function(ioc){
+		return purge_checked.indexOf(purge_key(ioc)) !== -1;
+	}).map(function(ioc){ return {type: ioc.type, value: ioc.value}; });
+	if (picked.length === 0){ return; }
+
+	discard_purge_preview();
+	let request = purge_request;
+	let case_ref = purge_case_ref;
+	purge_busy = true;
+	$("purgeResults").replaceChildren();
+	show($("purgeResults"), false);
+	$("purgePreviewBtn").disabled = true;
+	set_status("purgeStatus", "consultando o Defender… a busca pode levar alguns minutos");
+
+	post_json("api/cases/" + encodeURIComponent(case_ref) + "/purge/preview",
+		Object.assign({iocs: picked}, span)).then(function(result){
+		// Uma escolha mudou enquanto a busca rodava: esta resposta é de outra prévia
+		if (request !== purge_request || case_ref !== purge_case_ref){ return; }
+		purge_busy = false;
+		let data = result.data || {};
+		if (!result.ok){
+			set_status("purgeStatus", data.error || "A consulta falhou.", "bad");
+			render_purge();
+			return;
+		}
+		purge_preview = data;
+		render_purge_preview();
+		render_purge();
+	});
+}
+
+function purge_tile(label, value, tone, title, note){
+	return el("div", {className: "metric", attrs: title ? {title: title} : null}, [
+		el("span", {className: "metric-label", text: label}),
+		el("span", {className: "metric-value" + (tone ? " " + tone : ""), text: value}),
+		note ? el("span", {className: "field-hint", text: note}) : null
+	]);
+}
+
+function purge_list(label, rows, empty_label, total_known){
+	let listed = rows.filter(function(row){ return row.address !== null; }).length;
+	let items = rows.map(function(row){
+		return el("div", {className: "row", style: "gap:8px"}, [
+			el("span", {
+				className: "mono truncate grow",
+				title: row.address || "",
+				text: row.address === null ? empty_label : row.address,
+				style: "font-size:var(--fs-body);color:" + (row.address === null ? "var(--t4)" : "var(--t1)")
+			}),
+			el("span", {className: "mono", text: format_int(row.count), style: "font-size:var(--fs-micro);color:var(--t3)"})
+		]);
+	});
+	if (total_known > listed){
+		items.push(el("span", {className: "field-hint", text: "e mais " + format_int(total_known - listed)}));
+	}
+	return el("div", {className: "col", style: "gap:5px"}, [
+		el("span", {className: "field-label", text: label}),
+		el("div", {className: "col", style: "gap:4px;max-height:8rem;overflow-y:auto"}, items)
+	]);
+}
+
+function purge_when(text){
+	let date = new Date(text);
+	return isNaN(date.getTime()) ? text : date.toLocaleString(ui_locale(),
+		{day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"});
+}
+
+// Os números são os que a busca devolveu, e só eles. Uma busca truncada mostra
+// "≥": o total passou do limite e não se sabe quanto passou. Remetente que o
+// Defender não registrou é "desconhecido", não deixa de ser contado
+function render_purge_preview(){
+	let box = $("purgePreview");
+	box.replaceChildren();
+	let data = purge_preview;
+	if (!data){ show(box, false); return; }
+	show(box, true);
+
+	let affected = data.affected || {};
+	let matched = data.matched || {};
+	let floor = data.truncated ? "≥ " : "";
+
+	box.appendChild(el("div", {className: "row", style: "gap:8px"}, [
+		el("span", {className: "field-label grow", text: "PRÉVIA"}),
+		el("span", {className: "mono u-fs-fs-micro u-c-t4",
+			text: purge_when(data.window.start) + " – " + purge_when(data.window.end)})
+	]));
+
+	box.appendChild(el("div", {style: "display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px"}, [
+		purge_tile("E-MAILS", floor + format_int(affected.messages), affected.messages > 0 ? "bad" : "",
+			"Mensagens distintas ainda numa caixa de destinatário."),
+		purge_tile("CÓPIAS", floor + format_int(affected.copies), affected.copies > 0 ? "bad" : "",
+			"Uma por caixa de destinatário: é o que o expurgo remove."),
+		purge_tile("REMETENTES", floor + format_int(affected.senders), "",
+			"Remetentes distintos (From; na falta dele, o envelope).",
+			affected.unknownSenderMessages > 0
+				? "+ " + format_int(affected.unknownSenderMessages) + " sem remetente" : ""),
+		purge_tile("DESTINATÁRIOS", floor + format_int(affected.recipients), "",
+			"Caixas que perdem a mensagem.")
+	]));
+
+	let wide = data.wide || [];
+	if (wide.length > 0){
+		box.appendChild(el("div", {className: "col",
+			style: "gap:5px;padding:9px 10px;border-radius:8px;border:1px solid var(--warn)"}, [
+			el("span", {className: "field-label", text: "INDICADOR DE USO AMPLO", style: "color:var(--warn)"}),
+			el("div", {className: "col", style: "gap:3px"}, wide.map(function(item){
+				return el("span", {className: "field-hint"}, [
+					el("span", {className: "mono", text: item.value, style: "color:var(--t1)"}),
+					document.createTextNode(" — "),
+					el("span", {text: item.reason})
+				]);
+			})),
+			el("span", {className: "field-hint",
+				text: "Confira remetentes e assuntos abaixo antes de confirmar: os números incluem esses e-mails."})
+		]));
+	}
+
+	if (data.truncated){
+		box.appendChild(el("p", {className: "card-note", style: "color:var(--warn)",
+			text: "A busca passou de " + format_int(data.limit) + " cópias e a lista está incompleta. O expurgo não é oferecido sobre uma lista incompleta: estreite o período ou os indicadores."}));
+	}
+
+	if (matched.copies === 0 && !data.monitoredExcluded){
+		box.appendChild(el("span", {className: "empty-note",
+			text: "Nenhum e-mail com esses indicadores no período. A busca vê o que o Defender registrou nos últimos 30 dias."}));
+	} else if (affected.copies === 0 && !data.truncated){
+		box.appendChild(el("span", {className: "empty-note",
+			text: "Nada a expurgar: as cópias encontradas já estão fora das caixas."}));
+	}
+
+	let outside = data.outside || [];
+	if (outside.length > 0){
+		box.appendChild(el("div", {className: "col", style: "gap:4px"}, [
+			el("span", {className: "field-label", text: "FORA DAS CAIXAS · NÃO ENTRAM NO EXPURGO"}),
+			el("div", {className: "row", style: "gap:5px;flex-wrap:wrap"}, outside.map(function(row){
+				return el("span", {className: "pill muted", text: row.location + " · " + format_int(row.count)});
+			}))
+		]));
+	}
+	if (data.monitoredExcluded > 0){
+		box.appendChild(el("p", {className: "card-note",
+			text: format_int(data.monitoredExcluded) + " cópia(s) na caixa monitorada ficam de fora: é de lá que as denúncias são lidas."}));
+	}
+
+	if (affected.copies > 0){
+		box.appendChild(el("div", {style: "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px"}, [
+			purge_list("REMETENTES", data.senders || [], "remetente desconhecido", affected.senders),
+			purge_list("DESTINATÁRIOS", data.recipients || [], "—", affected.recipients)
+		]));
+		let subjects = data.subjects || [];
+		if (subjects.length > 0){
+			box.appendChild(purge_list("ASSUNTOS", subjects.map(function(row){
+				return {address: row.subject, count: row.count};
+			}), "(sem assunto)", 0));
+		}
+	}
+
+	let offer = Boolean(data.token) && affected.copies > 0;
+	show($("purgeConfirmRow"), offer);
+	if (offer){
+		$("purgeConfirmLabel").textContent = "Confirmo o expurgo de " + format_int(affected.copies)
+			+ " cópia(s) de " + format_int(affected.messages) + " e-mail(s), nas caixas de "
+			+ format_int(affected.recipients) + " destinatário(s)."
+			+ (wide.length > 0 ? " Inclui indicador de uso amplo." : "");
+		$("purgeRunBtn").textContent = "Expurgar " + format_int(affected.copies) + " cópia(s)";
+		$("purgeRunBtn").disabled = true;
+		show($("purgeRunBtn"), true);
+		set_status("purgeStatus", "Confira os números antes de confirmar.");
+	} else {
+		set_status("purgeStatus", "");
+	}
+}
+
+function toggle_purge_confirm(){
+	if (!purge_preview || !purge_preview.token){ return; }
+	purge_confirmed = !purge_confirmed;
+	$("purgeConfirm").classList.toggle("on", purge_confirmed);
+	sync_checked($("purgeConfirm"), purge_confirmed);
+	$("purgeRunBtn").disabled = !purge_confirmed;
+}
+
+function run_purge(){
+	if (!purge_preview || !purge_preview.token || !purge_confirmed){ return; }
+	let preview = purge_preview;
+	let case_ref = purge_case_ref;
+	$("purgeRunBtn").disabled = true;
+	$("purgePreviewBtn").disabled = true;
+	set_status("purgeStatus", "enviando ao Defender…");
+
+	post_json("api/cases/" + encodeURIComponent(case_ref) + "/purge", {
+		token: preview.token,
+		confirm: true,
+		copies: preview.affected.copies
+	}).then(function(result){
+		// O servidor gasta o token ao receber, dê certo ou não: esta prévia não
+		// serve para outra tentativa, e o botão some com ela
+		preview.token = null;
+		purge_confirmed = false;
+		show($("purgeConfirmRow"), false);
+		show($("purgeRunBtn"), false);
+		render_purge();
+
+		let data = result.data || {};
+		if (!result.ok){
+			set_status("purgeStatus", data.error || "O expurgo falhou. Consulte de novo para tentar outra vez.", "bad");
+			return;
+		}
+		render_purge_results(data.results || []);
+		if (data.failed === 0){
+			set_status("purgeStatus", format_int(data.submitted) + " cópia(s) enviadas ao Defender.", "ok");
+			toast("Expurgo enviado ao Defender: " + format_int(data.submitted) + " cópia(s).", "ok");
+		} else {
+			set_status("purgeStatus", format_int(data.failed) + " de " + format_int(data.submitted + data.failed)
+				+ " cópias não foram aceitas pelo Defender.", "bad");
+		}
+	});
+}
+
+// Uma linha por lote enviado. "enviado" e não "expurgado": o Graph aceita o
+// pedido (202) e a remoção roda depois, no Centro de Ações do Defender — é lá
+// que se vê se terminou
+function render_purge_results(results){
+	let box = $("purgeResults");
+	box.replaceChildren();
+	show(box, true);
+	box.appendChild(el("span", {className: "field-label", text: "RESULTADO"}));
+	if (results.some(function(row){ return row.ok; })){
+		box.appendChild(el("p", {className: "card-note",
+			text: "Lote enviado é lote aceito pelo Defender: a remoção roda no Centro de Ações e pode levar alguns minutos."}));
+	}
+
+	for (let row of results){
+		let parts = [
+			el("div", {className: "row", style: "gap:8px"}, [
+				el("span", {className: "pill " + (row.ok ? "ok" : "bad"), text: row.ok ? "enviado" : "falhou"}),
+				el("span", {className: "grow", text: "lote " + row.batch + " · " + format_int(row.copies) + " cópia(s)",
+					style: "font-size:var(--fs-body);color:var(--t1)"})
+			])
+		];
+		if (row.error){ parts.push(el("span", {className: "field-hint", text: row.error})); }
+		if (row.link && ACTION_CENTER.test(row.link)){
+			let link = el("a", {className: "card-note", text: "Acompanhar no Centro de Ações ↗"});
+			link.href = row.link;
+			link.target = "_blank";
+			link.rel = "noopener noreferrer";
+			parts.push(link);
+		}
+		box.appendChild(el("div", {className: "col", style: "gap:3px;padding:8px 10px;border-radius:8px;background:var(--s3)"}, parts));
+	}
+}
+
+/* Configuração do expurgo, na aba Bloqueio. Um card só: há um provedor. */
+
+function load_purge_settings(){
+	return get_json("api/eop-purge").then(function(payload){
+		purge_settings = payload;
+		render_purge_card();
+		return payload != null;
+	});
+}
+
+function render_purge_card(){
+	let container = $("purgeCards");
+	container.replaceChildren();
+	if (!purge_settings){
+		container.appendChild(el("div", {className: "tbl-empty",
+			text: "Não foi possível carregar a configuração do expurgo."}));
+		return;
+	}
+	let config = purge_settings.config || {};
+	let types = purge_settings.types || {};
+	let tone = config.enabled ? "ok" : (config.configured ? "warn" : "");
+	let label = config.enabled ? "ativo" : (config.configured ? "configurado, desligado" : "não configurado");
+
+	container.appendChild(el("div", {className: "card"}, [
+		el("div", {className: "row top"}, [
+			el("div", {className: "grow col", style: "gap:2px"}, [
+				el("div", {className: "title-line"}, [
+					el("span", {className: "card-title", text: "Microsoft Defender for Office 365"}),
+					info_tip("Procura os e-mails entregues com os indicadores de um caso e os move para os Itens Recuperáveis das caixas (exclusão reversível). Só um admin aciona, no detalhe do caso, depois de uma prévia com os números e de uma confirmação.")
+				]),
+				el("span", {className: "card-code", text: "Graph · advanced hunting + remediate (" + purge_settings.action + ")"})
+			]),
+			el("span", {className: "pill " + tone, text: label})
+		]),
+		el("div", {className: "row", style: "gap:5px;flex-wrap:wrap"}, Object.keys(types).map(function(type){
+			return el("span", {className: "pill", text: type, attrs: {title: types[type]}});
+		})),
+		el("div", {className: "card-foot"}, [
+			el("span", {className: "status grow mono", text: purge_settings.retentionDays + " dias de busca"}),
+			// Ligar o expurgo e trocar a credencial é de quem expurga (action.purge,
+			// admin ou acima). Quem só vê a aba Bloqueio vê o estado, não o formulário
+			can_see("action.purge")
+				? el("button", {className: "btn sm", text: "Configurar", attrs: {type: "button"},
+					onClick: function(){ open_purge_config(); }})
+				: el("span", {className: "pill muted", text: "só quem expurga configura"})
+		])
+	]));
+}
+
+function open_purge_config(){
+	if (!purge_settings){ return; }
+	let config = purge_settings.config || {};
+	let box = $("purgeConfigFields");
+	box.replaceChildren();
+	$("purgeTestDetail").textContent = "";
+	set_status("purgeConfigStatus", "");
+
+	let toggle = el("div", {className: "toggle" + (config.enabled ? " on" : ""), attrs: {id: "purgeEnabled"}},
+		[el("span", {className: "knob"})]);
+	make_operable(toggle, "switch");
+	sync_checked(toggle, Boolean(config.enabled));
+	toggle.onclick = function(){ toggle_switch(toggle); };
+	box.appendChild(el("div", {className: "row top"}, [
+		el("div", {className: "grow col", style: "gap:4px"}, [
+			el("span", {className: "card-title", text: "Habilitar expurgo"}),
+			el("span", {className: "field-hint", text: "desligado, o Expurgar no EOP do caso recusa a busca"})
+		]),
+		toggle
+	]));
+
+	for (let field of purge_settings.fields || []){
+		let input = el("input", {className: "input" + (field.secret ? "" : " mono"), attrs: {id: "pf_" + field.key}});
+		input.type = field.secret ? "password" : "text";
+		input.autocomplete = "new-password";
+		let stored = config["has" + field.key[0].toUpperCase() + field.key.slice(1)];
+		input.placeholder = field.secret && stored
+			? "•••••••• (salva — deixe vazio para manter)"
+			: (field.placeholder || "");
+		if (!field.secret){ input.value = config[field.key] || ""; }
+		box.appendChild(el("label", {className: "field"}, [
+			el("span", {className: "field-label", text: field.label}),
+			input,
+			field.help ? el("span", {className: "field-hint", text: field.help}) : null
+		]));
+	}
+	open_modal("purgeConfigModal");
+}
+
+function purge_config_payload(){
+	let payload = {enabled: $("purgeEnabled").classList.contains("on")};
+	for (let field of purge_settings.fields || []){
+		payload[field.key] = $("pf_" + field.key).value;
+	}
+	return payload;
+}
+
+function save_purge_config(){
+	if (!purge_settings){ return; }
+	$("purgeConfigSaveBtn").disabled = true;
+	post_json("api/eop-purge", purge_config_payload()).then(function(result){
+		$("purgeConfigSaveBtn").disabled = false;
+		if (!result.ok){
+			set_status("purgeConfigStatus", (result.data && result.data.error) || "Não foi possível salvar.", "bad");
+			return;
+		}
+		purge_settings.config = result.data.config || purge_settings.config;
+		render_purge_card();
+		open_purge_config();
+		set_status("purgeConfigStatus", "Configuração salva.", "ok");
+		toast("Expurgo: configuração salva.", "ok");
+	});
+}
+
+function test_purge_config(){
+	if (!purge_settings){ return; }
+	$("purgeTestBtn").disabled = true;
+	$("purgeTestDetail").textContent = "";
+	set_status("purgeConfigStatus", "verificando a credencial e as duas permissões…");
+	post_json("api/eop-purge/test", purge_config_payload()).then(function(result){
+		$("purgeTestBtn").disabled = false;
+		let data = result.data || {};
+		if (!result.ok || !data.ok){
+			set_status("purgeConfigStatus", data.error || "A verificação falhou.", "bad");
+			return;
+		}
+		set_status("purgeConfigStatus", "Conexão verificada.", "ok");
+		$("purgeTestDetail").textContent = data.detail;
+	});
 }
 
 /* ========================================================================== */
@@ -8762,7 +9434,7 @@ function render_exec(payload){
 
 	// Top subjects
 	subjects.replaceChildren();
-	render_ranked_bars(subjects, payload.topSubjects, "label", "count", "nenhum assunto no período");
+	render_ranked_bars(subjects, payload.topSubjects, "label", "count", "nenhum assunto no período", payload.subjectsTotal);
 
 	render_exec_extras(payload);
 }
@@ -8904,13 +9576,18 @@ function render_exec_extras(payload){
 }
 
 // Shared renderer for the "label + bar + count" lists
-function render_ranked_bars(container, items, label_key, count_key, empty_text){
+/* `total`, quando vem, faz de cada barra a fatia do item no total — é o que
+ * "predominante" pergunta. Sem ele, a barra compara com o primeiro da lista: com
+ * cinco assuntos de um caso cada, eram cinco barras cheias, lidas como cinco
+ * campanhas dominando o período. */
+function render_ranked_bars(container, items, label_key, count_key, empty_text, total){
 	container.replaceChildren();
 	if (!items || items.length === 0){
 		container.appendChild(el("span", {className: "field-hint", text: empty_text}));
 		return;
 	}
 	let peak = items.reduce(function(max, item){ return Math.max(max, item[count_key]); }, 0) || 1;
+	if (total > 0){ peak = Math.max(total, peak); }
 	for (let item of items){
 		container.appendChild(el("div", {className: "col", style: "gap:5px"}, [
 			el("div", {className: "row baseline", style: "gap:8px"}, [
@@ -8963,7 +9640,7 @@ function render_phish_insights(payload){
 			+ ") aparece em " + campaign.cases + " casos distintos do período — a mesma infraestrutura sendo reaproveitada contra a organização.";
 	}
 
-	render_ranked_bars($("phishSubjects"), payload.topSubjects, "label", "count", "nenhum assunto no período");
+	render_ranked_bars($("phishSubjects"), payload.topSubjects, "label", "count", "nenhum assunto no período", payload.subjectsTotal);
 	phish_live_at = new Date();
 	phish_live_failed = false;
 	render_phish_live_stamp();
@@ -9087,7 +9764,8 @@ function render_phish_inbox_subjects(){
 			? "Os assuntos aparecem conforme os e-mails terminam de carregar."
 			: "Nenhum assunto legível nos e-mails da fila.");
 	} else {
-		render_ranked_bars(container, items, "label", "count", "");
+		let readable = Object.keys(counts).reduce(function(sum, key){ return sum + counts[key]; }, 0);
+		render_ranked_bars(container, items, "label", "count", "", readable);
 	}
 }
 
@@ -10680,7 +11358,7 @@ function reset_case_mail(message){
 	case_mail_payload = null;
 	case_mail_urls_visible = false;
 	sync_urls_button($("caseMailUrlsBtn"), false);
-	$("caseMailFrame").removeAttribute("srcdoc");
+	$("caseMailFrame").src = "about:blank";
 	show($("caseMailFrameShell"), false);
 	show($("caseMailInert"), false);
 	show($("caseMailAttachments"), false);
@@ -10726,9 +11404,9 @@ function fetch_case_mail(row, images){
 function render_case_mail(payload){
 	render_preview_inert(payload, $("caseMailInert"));
 	if (payload.html){
-		// srcdoc atribuído como propriedade, num iframe sandbox sem allow-*: o
-		// documento não tem origem, não roda script e herda a CSP desta página
-		$("caseMailFrame").srcdoc = frame_document(payload.html, case_mail_urls_visible);
+		// Iframe sandbox sem allow-*, com o documento servido com CSP própria
+		// (email_frame.py): sem origem, sem script, com o estilo do e-mail
+		$("caseMailFrame").src = frame_src(payload.frame, case_mail_urls_visible);
 		show($("caseMailFrameShell"), true);
 		show($("caseMailEmpty"), false);
 	} else {
@@ -10745,7 +11423,7 @@ function toggle_case_mail_urls(){
 	case_mail_urls_visible = !case_mail_urls_visible;
 	sync_urls_button($("caseMailUrlsBtn"), case_mail_urls_visible);
 	if (case_mail_payload && case_mail_payload.html){
-		$("caseMailFrame").srcdoc = frame_document(case_mail_payload.html, case_mail_urls_visible);
+		$("caseMailFrame").src = frame_src(case_mail_payload.frame, case_mail_urls_visible);
 	}
 }
 
@@ -11416,6 +12094,13 @@ const HANDLERS = {
 	open_campaign_block: open_campaign_block,
 	toggle_block_all: toggle_block_all,
 	submit_block: submit_block,
+	open_case_purge: open_case_purge,
+	purge_window_changed: purge_window_changed,
+	run_purge_preview: run_purge_preview,
+	toggle_purge_confirm: toggle_purge_confirm,
+	run_purge: run_purge,
+	save_purge_config: save_purge_config,
+	test_purge_config: test_purge_config,
 	reload_audit: reload_audit,
 	audit_export: audit_export,
 	toggle_audit_assistant: toggle_audit_assistant,
@@ -11472,6 +12157,14 @@ document.addEventListener("click", function(event){
 	dispatch(element, element.getAttribute("data-click"), event);
 });
 
+// O véu da gaveta é o ::after do próprio aside: o clique chega com o aside como
+// alvo, e fora do retângulo dele
+document.addEventListener("click", function(event){
+	let side = $("sidebar");
+	if (event.target !== side || shell_mode() !== "drawer"){ return; }
+	if (event.clientX > side.getBoundingClientRect().right){ close_drawer(); }
+});
+
 document.addEventListener("change", function(event){
 	let element = event.target.closest("[data-change]");
 	if (element){ dispatch(element, element.getAttribute("data-change"), event); }
@@ -11488,6 +12181,7 @@ document.addEventListener("keydown", function(event){
 		// para a dica, não para descartar o formulário
 		if (info_tip_open){ hide_info_tip(); return; }
 		if (open_modal_id){ close_modal(); return; }
+		if (close_drawer()){ return; }
 		show($("profileMenu"), false);
 		return;
 	}
@@ -11502,7 +12196,6 @@ document.addEventListener("keydown", function(event){
 
 (function boot(){
 	let stored_theme = null;
-	let stored_sidebar = null;
 	try {
 		// The preference keys carry the brand, and the brand moved twice:
 		// redphish -> bluephising -> bluephish. Only the first entry is ever
@@ -11516,20 +12209,18 @@ document.addEventListener("keydown", function(event){
 			return null;
 		};
 		stored_theme = stored("theme");
-		stored_sidebar = stored("sidebar");
 	} catch (e) { /* private mode */ }
 	apply_theme(stored_theme === "light" ? "light" : "dark");
-	if (stored_sidebar === "closed"){ toggle_sidebar(); }
-	else if (stored_sidebar === null && window.matchMedia("(max-width: 1100px)").matches){
-		// Tela estreita e nenhuma escolha guardada: o menu abre recolhido para
-		// deixar espaço ao conteúdo. Não grava preferência — não foi uma decisão
-		// da pessoa, e abrir esta mesma conta numa tela larga deve achar o menu aberto
-		show($("sidebar"), false);
-		show($("rail"), true);
-	}
 	// O tamanho vem antes de qualquer medida de layout: aplicar depois faria a
-	// tela montar num tamanho e saltar para outro na frente de quem olha
+	// tela montar num tamanho e saltar para outro na frente de quem olha. E vem
+	// antes do menu, porque o degrau do shell depende do rem que ele define.
+	// set_scale() já chama sync_shell(); a chamada abaixo cobre o caso de o
+	// degrau não ter mudado e nada ter sido aplicado. Fora da gaveta, sem escolha
+	// guardada, o menu abre recolhido no degrau compacto — sem gravar: não foi
+	// decisão da pessoa, e numa tela larga a mesma conta deve achar o menu aberto
 	load_scale();
+	sync_shell();
+	window.addEventListener("resize", sync_shell);
 	wire_a11y_controls();
 
 	show_config_tab("auto");

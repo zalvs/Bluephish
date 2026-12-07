@@ -11,6 +11,7 @@ change the port, update, back up), see the [FAQ](faq.md).
 - [Mailbox and analysis](#mailbox-and-analysis)
 - [The interface](#the-interface)
 - [Optional integrations](#optional-integrations)
+- [EOP purge](#eop-purge)
 
 To see what the application is saying, always use:
 
@@ -22,10 +23,10 @@ docker compose logs --tail 100 bluephish
 
 | Symptom | Cause and fix |
 |---|---|
-| `./setup.sh` opens VS Code (or an editor) instead of running | You are in PowerShell/CMD, which cannot execute `.sh` files, so it opens the file with the associated program. Use **Git Bash**, or call Git's bash explicitly: `& 'C:\Program Files\Git\bin\bash.exe' -lc "cd '/c/path/to/Bluephish' && ./setup.sh"`. The bare `bash.exe` in `System32` is WSL, where Docker Desktop is usually not on the `PATH`. |
+| `./docker/setup.sh` opens VS Code (or an editor) instead of running | You are in PowerShell/CMD, which cannot execute `.sh` files, so it opens the file with the associated program. Use **Git Bash**, or call Git's bash explicitly: `& 'C:\Program Files\Git\bin\bash.exe' -lc "cd '/c/path/to/Bluephish' && ./docker/setup.sh"`. The bare `bash.exe` in `System32` is WSL, where Docker Desktop is usually not on the `PATH`. |
 | `docker is required but was not found in PATH.` | Docker is not installed, or the terminal was opened before the installation. Install Docker and **open a new terminal**. |
 | `the 'docker compose' plugin is required (Docker Desktop or docker-compose-plugin).` | `docker compose version` must work. Install Docker Desktop, or the `docker-compose-plugin` package on Linux. |
-| `the Docker daemon is not reachable. Start Docker and re-run.` | Docker is installed but stopped. On Windows and macOS, open **Docker Desktop** and wait until it reports it is running; on Linux, `sudo systemctl start docker`. Run `./setup.sh` again. |
+| `the Docker daemon is not reachable. Start Docker and re-run.` | Docker is installed but stopped. On Windows and macOS, open **Docker Desktop** and wait until it reports it is running; on Linux, `sudo systemctl start docker`. Run `./docker/setup.sh` again. |
 | `set: pipefail: invalid option name`, or `/usr/bin/env: 'bash\r': No such file or directory` | **Linux and macOS.** The script was checked out with **CRLF** line endings. A `.gitattributes` now forces LF, so re-clone, or fix the copy in place: `sed -i 's/\r$//' setup.sh` (on macOS: `sed -i '' 's/\r$//' setup.sh`). In Git Bash on Windows the script runs even with CRLF. |
 | `ports are not available: exposing port TCP 127.0.0.1:443 ... bind` (Windows), or `port is already allocated` (Linux) | Another program already uses port 443 or 80 (another web server, or the `thephish` container of a 1.x installation). Find out which: on Windows, `netstat -ano \| findstr :443`; on Linux, `ss -ltnp \| grep -E ':(443\|80) '`. Close it, remove the old container, or change Bluephish's ports (see [How do I change the port](faq.md#how-do-i-change-the-port)). |
 | `not up after 5 minutes. Check the logs with:  docker logs bluephish` | The image was built but the application did not answer. Read the log (`docker compose logs --tail 100 bluephish`) and look for the last error. The most common causes are a certificate and key that do not match (row below) and lack of memory: check that 4 GB are free. |
@@ -38,7 +39,7 @@ docker compose logs --tail 100 bluephish
 
 | Symptom | Cause and fix |
 |---|---|
-| Logged out after every restart | There is no vault master key (`docker/secrets/master.key`). Run `./setup.sh`: it generates the key, and the application then keeps its session key encrypted in the database. |
+| Logged out after every restart | There is no vault master key (`docker/secrets/master.key`). Run `./docker/setup.sh`: it generates the key, and the application then keeps its session key encrypted in the database. |
 | Login says "Invalid username or password" and you are sure it is right | The account locks for **15 minutes** after 5 failures. Clear it: `docker compose exec bluephish python3 manage.py unlock NAME`. |
 | Too many login attempts | The login route is rate-limited to **5 per minute per IP**. Wait a minute. |
 | The authenticator code is always rejected | TOTP is a clock, not a password: the phone's time must be right. Turn on automatic time (Android: *Settings → Date & time → Automatic date & time*; iOS: *Settings → General → Date & Time → Set Automatically*). The server accepts ±30 s. |
@@ -50,7 +51,7 @@ docker compose logs --tail 100 bluephish
 
 | Symptom | Cause and fix |
 |---|---|
-| No emails listed | The queue lists every unread email whatever the analysis mode, so an empty queue means the mailbox could not be read or holds nothing unread. The queue's status line and `docker compose logs bluephish` name the provider error (for Gmail's daily download cap, see §7.7.1 of the [architecture](../../BLUEPHISH_ARCHITECTURE.md)). The analysis mode only changes what the automatic scheduler picks up. |
+| No emails listed | The queue lists every unread email whatever the analysis mode, so an empty queue means the mailbox could not be read or holds nothing unread. The queue's status line and `docker compose logs bluephish` name the provider error (for Gmail's daily download cap, see §7.7.1 of the [architecture](../BLUEPHISH_ARCHITECTURE.md)). The analysis mode only changes what the automatic scheduler picks up. |
 | No analyzer ran on an analysis | None is enabled, or none supports the observable types found. Check **Integrações → Analisadores**; the header there states how many are on. |
 | One analyzer reports nothing while the others work | Its own error travels with the report: `findings[].error` in the `report.json` the disk destination writes, and the analysis log (the live panel, or `docker compose logs bluephish`). A refused key, an expired quota and a 429 all say so verbatim. |
 | The LLM contributes nothing to verdicts | Check the log for a warning from `llm_analysis`. Analysis is fail-open: an unreachable model never blocks the pipeline. Remember that on Linux `host.docker.internal` needs an `extra_hosts` entry ([how](faq.md#how-do-i-use-an-ollama-running-on-my-machine-on-linux)). |
@@ -71,4 +72,24 @@ These only apply if you run the services described in [integrations](integration
 | Symptom | Cause and fix |
 |---|---|
 | Bluephish cannot reach TheHive though `localhost:9000` works in the browser | The URL in **Integrações → Tickets** must be `http://thehive:9000`, the Docker service name. Inside the Bluephish container, `localhost` is the container itself. |
-| Malicious cases end with *"a exportação para o MISP falhou"* | TheHive was asked to export to MISP but its MISP connector is not enabled. Enable it (see [integrations](integrations.md#exporting-malicious-cases-to-misp)) or clear the MISP export name on the TheHive card. |
+| Malicious cases end with *"a exportação para o MISP falhou"* | TheHive was asked to export to MISP but its MISP connector is not enabled. Enable it (see [integrations](../integracoes/thehive.md#exportar-casos-maliciosos-para-o-misp)) or clear the MISP export name on the TheHive card. |
+
+## EOP purge
+
+Setup and use in [Configuration](configuration.md#5-purging-delivered-email). The quoted
+messages below are the Portuguese ones, as the server writes them.
+
+| Symptom | Cause and fix |
+|---|---|
+| The **Expurgar no EOP** button does not show on the case | Your user is neither `admin` nor `global_admin`, or an access profile took the purge action away from it. An analyst never sees it. |
+| "O expurgo está desabilitado" when clicking **Consultar** | **Habilitar expurgo** is off, or one of the three credentials is empty, under **Integrações → Bloqueio → Microsoft Defender for Office 365 → Configurar**. Fix it and save. |
+| "O Graph recusou a busca (HTTP 403)" | The app lacks the `ThreatHunting.Read.All` application permission, or admin consent. Grant it and run **Testar conexão**. |
+| "O Graph recusou a remediação (HTTP 403)" | The app lacks the `SecurityAnalyzedMessage.ReadWrite.All` application permission, or admin consent. |
+| "O Defender recusou a remediação por licença", or "Invalid subscription" | The tenant has neither Defender for Office 365 Plan 2 nor Microsoft 365 E5. There is no purge without it. |
+| "O tenant não tem as tabelas de e-mail do advanced hunting" | The tenant's advanced hunting has no `EmailEvents`/`EmailUrlInfo`, which also points to a missing Plan 2. |
+| "A cota de advanced hunting do tenant se esgotou" | Microsoft limits searches per tenant. The quota renews every 15 minutes; search again later. |
+| "A busca alcança só os últimos 30 dias" | Defender keeps 30 days of email events. Shorten the window. |
+| The preview shows "≥" and offers no purge | More than 2,000 copies: the list is truncated, and Bluephish does not purge an incomplete list. Use narrower indicators (the exact URL instead of the domain) or a shorter window. |
+| An indicator is flagged as broad | It is your organisation's domain, a large provider (`microsoft.com`, `gmail.com`…) or an internal sender. The phishing may mention them on purpose; purging by them deletes legitimate email. Untick it. |
+| The purge said "sent" but the email is still in the mailbox | Graph accepts the request and the removal runs later. Follow each batch's link in the Defender portal's **Action Center**. |
+| The preview expired | It lasts 15 minutes and belongs to whoever made it. Click **Consultar** again. |

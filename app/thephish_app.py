@@ -35,6 +35,7 @@ import render_store
 import case_evidence
 import case_from_email
 import email_render
+import email_frame
 import case_insights
 import case_scope
 import history
@@ -54,6 +55,7 @@ import errata
 import tickets
 import responders
 import responder_guides
+import eop_purge
 import run_analysis
 import scoring
 import llm_analysis
@@ -353,6 +355,8 @@ INBOX_HYDRATED_MAX = email_provider.ENVELOPE_MAX_MESSAGES
 # full-width header image can be worth fifty envelopes. Everything also goes to
 # `inbox_layouts` on disk; this is only the hot copy
 inbox_rendered = collections.OrderedDict()
+# The documents of the "as delivered" iframes, by token (email_frame.py)
+email_frames = email_frame.FrameStore()
 INBOX_RENDERED_MAX = 60
 INBOX_RENDERED_MAX_BYTES = 64 * 1024 * 1024
 
@@ -648,7 +652,17 @@ def remember_rendered_email(mail_uid, rendered):
 
 
 def _rendered_bytes():
-	return sum(len(entry.get('html') or '') for entry in inbox_rendered.values())
+	return sum(_rendered_entry_bytes(entry) for entry in inbox_rendered.values())
+
+
+def _rendered_entry_bytes(entry):
+	# The views of attachments count too: an attached photo is a data URI of a
+	# few megabytes, and leaving it out would let sixty of them past the budget
+	size = len(entry.get('html') or '')
+	for item in entry.get('attachments') or []:
+		preview = item.get('preview') or {}
+		size += len(preview.get('src') or '') + len(preview.get('html') or '') + len(preview.get('text') or '')
+	return size
 
 
 def layout_status(mail):
@@ -1219,7 +1233,7 @@ def render_email_as_delivered(mail_uid):
 
 	cached = inbox_rendered.get(mail_uid)
 	if cached is not None and cached.get('receivedAt') == received:
-		return flask.jsonify(cached)
+		return flask.jsonify(_with_frames(cached))
 
 	# Laid out in the background, without the network. Served as it is when it
 	# has nothing remote in it, or when the images were not asked for yet: the
@@ -1232,7 +1246,7 @@ def render_email_as_delivered(mail_uid):
 			if not deferred or not want_images:
 				stored['receivedAt'] = received
 				stored['imagesDeferred'] = deferred
-				return flask.jsonify(stored)
+				return flask.jsonify(_with_frames(stored))
 
 	# Diz ao carregador que alguém está esperando: ele não pega lote novo enquanto
 	# isto for maior que zero, então este clique espera no máximo o lote que já
@@ -1261,7 +1275,36 @@ def render_email_as_delivered(mail_uid):
 		except Exception:
 			print("[ERROR]_[thephish_app]: Could not store the rendered view of {0}: {1}".format(
 				mail_uid, traceback.format_exc()))
-	return flask.jsonify(rendered)
+	return flask.jsonify(_with_frames(rendered))
+
+
+def _with_frames(payload):
+	"""The render payload with a token per frame document, for this analyst only."""
+	return email_frame.with_frames(payload, email_frames, flask_login.current_user.username)
+
+
+# The document inside the "as delivered" iframes — body and attached pages —
+# served from here with a CSP of its own (email_frame.FRAME_CSP) instead of as a
+# srcdoc. A srcdoc inherits the console's policy, and that policy has refused
+# every inline style since style-src lost 'unsafe-inline' (§7.4): the email came
+# out in Times, with no colours and no layout. Only markup email_render produced
+# is served, by token, and only to the analyst it was rendered for.
+@app.route('/email-frame/<token>', methods = ['GET'])
+@requires_analyst
+def email_frame_document(token):
+	markup = email_frames.get(flask_login.current_user.username, token)
+	if markup is None:
+		# Expired (the store keeps documents for hours, not forever) or not this
+		# analyst's: reopening the email registers it again
+		return flask.Response('', status = 404, mimetype = 'text/plain')
+	body = email_frame.document(markup,
+		urls_visible = flask.request.args.get('urls') == '1',
+		lang = 'en' if flask.request.args.get('lang') == 'en' else 'pt')
+	response = flask.Response(body, mimetype = 'text/html')
+	# Set before _security_headers, which only fills what is missing
+	response.headers['Content-Security-Policy'] = email_frame.FRAME_CSP
+	response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+	return response
 
 
 # The mail UIDs an analyst may send into the pipeline: the ones in the current
@@ -4298,6 +4341,224 @@ def block_indicators():
 
 
 # =============================================================================
+# Expurgo de e-mails entregues (Microsoft Defender for Office 365)
+#
+# O bloqueio acima barra a próxima mensagem; isto tira das caixas as que já
+# chegaram (eop_purge). Duas rotas por caso, nesta ordem: a prévia busca e
+# mostra os números reais, e o expurgo remedia exatamente as cópias daquela
+# prévia, pelo token que ela devolveu. Admin ou acima, sempre: `action.purge`
+# está em access_profiles.ROLE_BOUND, então nenhum perfil a dá a um analista.
+# =============================================================================
+
+@app.route('/api/eop-purge', methods = ['GET'])
+@requires_admin
+def get_eop_purge():
+	config = eop_purge.load_config()
+	return flask.jsonify({
+		'config': eop_purge.public_config(config),
+		'fields': eop_purge.FIELDS,
+		'types': eop_purge.TYPE_LABEL,
+		'retentionDays': eop_purge.RETENTION_DAYS,
+		'maxCopies': eop_purge.MAX_COPIES,
+		'action': eop_purge.ACTION
+	})
+
+
+@app.route('/api/eop-purge', methods = ['POST'])
+@requires_admin
+def update_eop_purge():
+	config, error = eop_purge.validate_config(flask.request.get_json(silent = True) or {}, eop_purge.load_config())
+	if error:
+		auth.audit('eop_purge_update', status = 'refused', detail = error)
+		return flask.jsonify({'error': error}), 400
+	try:
+		eop_purge.save_config(config)
+	except Exception:
+		print("[ERROR]_[thephish_app]: Error while saving the purge configuration: {}".format(traceback.format_exc()))
+		return flask.jsonify({'error': 'Não foi possível gravar a configuração.'}), 500
+	# Habilitar é o que interessa numa auditoria: a partir daqui um clique nesta
+	# aplicação tira e-mail da caixa de outras pessoas
+	auth.audit('eop_purge_update', status = 'ok', detail = 'enabled={0} tenant={1}'.format(
+		config['enabled'], config['tenantId'] or '-'))
+	return flask.jsonify({'config': eop_purge.public_config(config)})
+
+
+# Lê as duas permissões sem remediar nada, com o que está no formulário — como
+# o Testar dos destinos de bloqueio
+@app.route('/api/eop-purge/test', methods = ['POST'])
+@requires_admin
+def test_eop_purge():
+	config, error = eop_purge.validate_config(flask.request.get_json(silent = True) or {}, eop_purge.load_config())
+	if error:
+		return flask.jsonify({'ok': False, 'error': error}), 400
+	detail, error = eop_purge.safely(eop_purge.probe, config)
+	auth.audit('eop_purge_test', status = 'failed' if error else 'ok', detail = error or detail)
+	return flask.jsonify({'ok': not error, 'detail': detail or '', 'error': error or ''})
+
+
+def eop_purge_case(case_ref):
+	"""({label, iocs}, erro): os observáveis do caso que a busca sabe procurar.
+
+	É contra esta lista que a rota confere o que veio do navegador. A tela
+	oferece só estes, mas quem decide é o servidor.
+	"""
+	try:
+		context = build_chat_context(case_ref)
+	except Exception:
+		print("[ERROR]_[thephish_app]: Error while loading the case for a purge: {}".format(traceback.format_exc()))
+		return None, 'Não foi possível consultar os registros.'
+	if 'error' in context:
+		return None, context['error']
+	iocs = []
+	for observable in context.get('observables') or []:
+		kind = str(observable.get('type', '') or '').strip().lower()
+		value = str(observable.get('value', '') or '').strip()
+		if kind in eop_purge.PURGE_TYPES and value:
+			iocs.append({'type': kind, 'value': value, 'ioc': bool(observable.get('ioc'))})
+	return {'label': context.get('label') or str(context.get('caseNumber') or case_ref), 'iocs': iocs}, None
+
+
+def eop_purge_enabled_config():
+	"""(configuração, erro) — o expurgo só roda habilitado e com credencial."""
+	config = eop_purge.load_config()
+	if not config.get('enabled') or not eop_purge.configured(config):
+		return None, 'O expurgo está desabilitado. Configure-o em Integrações → Bloqueio.'
+	return config, None
+
+
+def eop_purge_monitored():
+	try:
+		return eop_purge.monitored_addresses(config_file.read())
+	except Exception:
+		print("[WARNING]_[thephish_app]: Could not read the monitored mailbox: {}".format(traceback.format_exc()))
+		return []
+
+
+# O que a tela do expurgo oferece: os indicadores do caso que a busca aceita,
+# tirados da mesma lista contra a qual a prévia confere o pedido. Assim a tela
+# nunca mostra um indicador que o servidor vai recusar
+@app.route('/api/cases/<case_ref>/purge', methods = ['GET'])
+@requires_admin
+def eop_purge_options(case_ref):
+	case_ref = case_ref.strip()
+	case, error = eop_purge_case(case_ref)
+	if error:
+		return flask.jsonify({'error': error}), 400
+	config = eop_purge.load_config()
+	own = eop_purge.own_domains(eop_purge_monitored())
+	return flask.jsonify({
+		'label': case['label'],
+		# `wide`: por que o indicador pegaria e-mail legítimo de muita gente. A tela
+		# avisa ao lado dele e de novo na prévia; não impede a escolha
+		'iocs': [dict(item, wide = eop_purge.wide_reason(item['type'], item['value'], own)) for item in case['iocs']],
+		'enabled': bool(config.get('enabled') and eop_purge.configured(config)),
+		'types': eop_purge.TYPE_LABEL,
+		'retentionDays': eop_purge.RETENTION_DAYS,
+		'maxCopies': eop_purge.MAX_COPIES,
+		'maxIocs': eop_purge.MAX_IOCS,
+		'action': eop_purge.ACTION
+	})
+
+
+@app.route('/api/cases/<case_ref>/purge/preview', methods = ['POST'])
+@requires_admin
+def eop_purge_preview(case_ref):
+	case_ref = case_ref.strip()
+	payload = flask.request.get_json(silent = True) or {}
+	config, error = eop_purge_enabled_config()
+	if error:
+		return flask.jsonify({'error': error}), 400
+	case, error = eop_purge_case(case_ref)
+	if error:
+		return flask.jsonify({'error': error}), 400
+
+	submitted = payload.get('iocs')
+	allowed = set((item['type'], item['value']) for item in case['iocs'])
+	for item in submitted if isinstance(submitted, list) else []:
+		pair = (str((item or {}).get('type', '')).strip().lower(), str((item or {}).get('value', '')).strip())
+		if pair not in allowed:
+			auth.audit('eop_purge_preview', status = 'refused', username = case_ref,
+				detail = 'indicator outside the case: {0}'.format(pair[1][:200]))
+			return flask.jsonify({'error': 'O indicador {0} não é um observável deste caso.'.format(pair[1][:200])}), 400
+	try:
+		iocs = eop_purge.normalize_iocs(submitted)
+		start, end = eop_purge.resolve_window(payload.get('days'), payload.get('start'), payload.get('end'))
+		query = eop_purge.build_query(iocs, start, end)
+	except eop_purge.PurgeError as refused:
+		return flask.jsonify({'error': str(refused)}), 400
+
+	window = {'start': start.strftime('%Y-%m-%dT%H:%M:%SZ'), 'end': end.strftime('%Y-%m-%dT%H:%M:%SZ')}
+	described = ' '.join('{0}:{1}'.format(kind, value) for kind, value in iocs)[:600]
+	rows, error = eop_purge.safely(eop_purge.hunt, config, query)
+	if error:
+		auth.audit('eop_purge_preview', status = 'failed', username = case_ref,
+			detail = 'iocs={0} window={1}..{2} error={3}'.format(described, window['start'], window['end'], error))
+		return flask.jsonify({'error': error}), 502
+
+	monitored = eop_purge_monitored()
+	preview, copies = eop_purge.summarize(rows, monitored)
+	own = eop_purge.own_domains(monitored)
+	wide = [{'type': kind, 'value': value, 'reason': eop_purge.wide_reason(kind, value, own)}
+		for kind, value in iocs if eop_purge.wide_reason(kind, value, own)]
+	# Sem cópia para expurgar, ou com a busca truncada, não há token: a tela
+	# mostra os números e não oferece o botão
+	token = None
+	if copies and not preview['truncated']:
+		token = eop_purge.previews.put(flask_login.current_user.username, case_ref, {
+			'copies': copies, 'iocs': iocs, 'window': window, 'label': case['label']})
+	preview.update({'token': token, 'window': window, 'action': eop_purge.ACTION, 'wide': wide,
+		'iocs': [{'type': kind, 'value': value} for kind, value in iocs]})
+	auth.audit('eop_purge_preview', status = 'ok', username = case_ref,
+		detail = 'iocs={0} window={1}..{2} messages={3} copies={4} senders={5} recipients={6} truncated={7} wide={8}'.format(
+			described, window['start'], window['end'], preview['affected']['messages'], preview['affected']['copies'],
+			preview['affected']['senders'], preview['affected']['recipients'], preview['truncated'],
+			' '.join(item['value'] for item in wide)[:300] or '-'))
+	return flask.jsonify(preview)
+
+
+@app.route('/api/cases/<case_ref>/purge', methods = ['POST'])
+@requires_admin
+def eop_purge_execute(case_ref):
+	case_ref = case_ref.strip()
+	payload = flask.request.get_json(silent = True) or {}
+	config, error = eop_purge_enabled_config()
+	if error:
+		return flask.jsonify({'error': error}), 400
+	if payload.get('confirm') is not True:
+		return flask.jsonify({'error': 'O expurgo precisa de confirmação explícita.'}), 400
+
+	username = flask_login.current_user.username
+	record = eop_purge.previews.take(payload.get('token'), username, case_ref)
+	if record is None:
+		return flask.jsonify({'error': 'A prévia expirou ou já foi usada. Faça a busca de novo.'}), 409
+	copies = record['copies']
+	# A confirmação diz quantas cópias a pessoa viu. Se não bate, ela confirmou
+	# outra coisa, e o token já não vale: a prévia precisa ser refeita
+	if payload.get('copies') != len(copies):
+		return flask.jsonify({'error': 'A confirmação não corresponde à prévia. Faça a busca de novo.'}), 409
+
+	described = ' '.join('{0}:{1}'.format(kind, value) for kind, value in record['iocs'])[:600]
+	display_name = 'BluePhish · caso {0} · expurgo'.format(record['label'])
+	description = ('Expurgo (softDelete) pedido por {0} no BluePhish a partir do caso {1}. Indicadores: {2}. '
+		'Janela: {3} a {4}.').format(username, record['label'], described, record['window']['start'], record['window']['end'])
+	results, error = eop_purge.safely(eop_purge.remediate, config, copies, display_name, description)
+	if error:
+		auth.audit('eop_purge', status = 'failed', username = case_ref,
+			detail = 'copies={0} iocs={1} error={2}'.format(len(copies), described, error))
+		return flask.jsonify({'error': error}), 502
+
+	submitted = sum(row['copies'] for row in results if row['ok'])
+	failed = sum(row['copies'] for row in results if not row['ok'])
+	status = 'submitted' if failed == 0 else ('partial' if submitted else 'failed')
+	auth.audit('eop_purge', status = status, username = case_ref,
+		detail = 'action={0} copies={1} submitted={2} failed={3} iocs={4} window={5}..{6} links={7}'.format(
+			eop_purge.ACTION, len(copies), submitted, failed, described, record['window']['start'],
+			record['window']['end'], ' '.join(row['link'] for row in results if row['link']) or '-'))
+	return flask.jsonify({'results': results, 'submitted': submitted, 'failed': failed,
+		'action': eop_purge.ACTION})
+
+
+# =============================================================================
 # Analysis history and insights
 #
 # An analyzed email is recorded wherever the SOC said to record it — TheHive,
@@ -4829,7 +5090,7 @@ def api_case_rendered(case_ref):
 		return flask.jsonify({'available': False, 'reason': 'A mensagem original não pôde ser renderizada.'})
 	rendered['available'] = True
 	rendered['imagesDeferred'] = (not want_images) and bool(rendered.get('blockedCount'))
-	return flask.jsonify(rendered)
+	return flask.jsonify(_with_frames(rendered))
 
 
 # Run the pipeline again over the kept original. The reporter is not mailed

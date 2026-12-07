@@ -1110,6 +1110,10 @@ def aggregate(cases, observables_by_case, range_key, truncated = False, generate
 		'topSubjects': sorted(
 			[{'label': label, 'count': count} for label, count in subjects.items()],
 			key = lambda s: (s['count'], s['label']), reverse = True)[:5],
+		# Casos com assunto legível, todos e não só os cinco de cima: a tela mede a
+		# barra de cada assunto contra isto. Medida contra o primeiro da lista, cinco
+		# assuntos de um caso cada viravam cinco barras cheias
+		'subjectsTotal': sum(subjects.values()),
 		'topIocs': top_iocs,
 		'recurringIoc': recurring,
 		'topDepartments': ranked_departments[:TOP_DEPARTMENTS],

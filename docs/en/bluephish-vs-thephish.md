@@ -31,6 +31,8 @@ repository is the reference for what it does today.
 - A whitelist with five rule types, expiry on every rule, a dry run against past analyses and
   automatic suspension of a rule that hides too many bad verdicts.
 - Reclassification by analysts, remembered for similar messages.
+- Purging phishing already delivered to the tenant's mailboxes, through Defender for Office
+  365, with a preview of the real counts and a reversible deletion.
 - Role-based access, mandatory second factor, SSO and an audit log.
 
 ## What it keeps from the original idea
@@ -41,4 +43,4 @@ Malicious, a notification to whoever reported it, and a whitelist. Both are rele
 the AGPL-3.0.
 
 For the detailed design of Bluephish, see the
-[architecture](../../BLUEPHISH_ARCHITECTURE.md).
+[architecture](../BLUEPHISH_ARCHITECTURE.md).

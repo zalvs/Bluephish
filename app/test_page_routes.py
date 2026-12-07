@@ -499,7 +499,7 @@ class TheScriptsFollowTheContract(unittest.TestCase):
 		# download da whitelist fazia, e nenhum teste de texto de location.href o via
 		for name, script in (('bluephish.js', self.panel), ('login.js', self.login)):
 			found = re.findall(
-				r'''\b(?:href|src|action)\s*[:=]\s*["'](?![/#]|https?:|blob:|data:|mailto:)[^"']*["']''', script)
+				r'''\b(?:href|src|action)\s*[:=]\s*["'](?![/#]|https?:|blob:|data:|mailto:|about:)[^"']*["']''', script)
 			self.assertEqual([], found, '{0}: endereço relativo {1}'.format(name, found))
 
 	def test_every_fetch_goes_through_the_absolute_address_helper(self):

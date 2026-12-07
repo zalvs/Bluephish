@@ -88,7 +88,7 @@ Duas coisas que valem saber antes de ligar o `debate`:
   e bloqueia a escalada autônoma para Malicioso. Um revisor inalcançável conta como "não
   olhou", nunca como "aprovou".
 
-Justificativa completa em [`BLUEPHISH_ARCHITECTURE.md` §8.5](../BLUEPHISH_ARCHITECTURE.md).
+Justificativa completa em [`BLUEPHISH_ARCHITECTURE.md` §8.5](BLUEPHISH_ARCHITECTURE.md).
 
 ## Comportamento em caso de falha
 
@@ -108,7 +108,7 @@ anexos segue normalmente.
   avaliação é descartada e a análise segue só com os analisadores. A resposta é validada
   contra um esquema (lista de `risk_level` permitidos, justificativa truncada em 500
   caracteres, vocabulário fechado de táticas). Justificativa completa em
-  [`BLUEPHISH_ARCHITECTURE.md` §8.3](../BLUEPHISH_ARCHITECTURE.md).
+  [`BLUEPHISH_ARCHITECTURE.md` §8.3](BLUEPHISH_ARCHITECTURE.md).
 - Um e-mail com marcadores de injeção não pode ser encerrado como *Seguro*: o piso do
   veredito o eleva a **Suspeito** para que uma pessoa o leia. Ele para aí, nunca em
   *Malicioso*, e vale mesmo com o LLM desligado, porque a carga é um fato sobre o e-mail, e

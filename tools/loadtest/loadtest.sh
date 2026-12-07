@@ -28,7 +28,7 @@
 #   export LOADTEST_INSECURE=1             # certificado autoassinado
 #   ./loadtest.sh
 #
-# Veja loadtest/README.md para o preparo da conta e a leitura do resultado.
+# Veja tools/loadtest/README.md para o preparo da conta e a leitura do resultado.
 
 set -u -o pipefail
 

@@ -32,6 +32,8 @@ o repositório dele é a referência do que ele faz hoje.
 - Uma whitelist com cinco tipos de regra, validade em toda regra, simulação contra análises
   passadas e suspensão automática de uma regra que esconde vereditos ruins demais.
 - Reclassificação pelos analistas, lembrada para mensagens parecidas.
+- O expurgo do phishing já entregue nas caixas do tenant, pelo Defender for Office 365, com
+  prévia dos números reais e exclusão reversível.
 - Controle de acesso por papéis, segundo fator obrigatório, SSO e um log de auditoria.
 
 ## O que ele mantém da ideia original
@@ -41,4 +43,4 @@ extração dos observáveis de cada um, a análise deles, um veredito Safe, Susp
 Malicious, um aviso a quem denunciou e uma whitelist. Os dois são publicados sob a AGPL-3.0.
 
 Para o desenho detalhado do Bluephish, veja a
-[arquitetura](../BLUEPHISH_ARCHITECTURE.md) (em inglês).
+[arquitetura](BLUEPHISH_ARCHITECTURE.md) (em inglês).

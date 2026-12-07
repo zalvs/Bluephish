@@ -81,6 +81,7 @@ LABELS = {
 	'integr.tickets': 'Tickets',
 	'action.reclassify_revert': 'Desfazer reclassificação de um caso',
 	'action.block': 'Bloquear indicadores de um caso no firewall',
+	'action.purge': 'Expurgar do Microsoft 365 os e-mails entregues com os indicadores de um caso',
 	'action.whitelist_edit': 'Criar, editar e importar regras de whitelist',
 	'action.whitelist_permanent': 'Regra de whitelist permanente e migração da whitelist antiga',
 	'action.verdict_memory': 'Revogar e dispensar memórias de veredito',
@@ -90,6 +91,7 @@ LABELS = {
 ACTION_ROLES = {
 	'action.reclassify_revert': ROLE_ADMIN,
 	'action.block': ROLE_ADMIN,
+	'action.purge': ROLE_ADMIN,
 	'action.whitelist_edit': ROLE_ADMIN,
 	'action.whitelist_permanent': ROLE_GLOBAL_ADMIN,
 	'action.verdict_memory': ROLE_ADMIN,
@@ -123,7 +125,11 @@ DEFAULT_ROLE = {entry['id']: entry['role'] for entry in CATALOGUE}
 # uma delas por perfil seria dar o cargo inteiro, que a regra 1 proíbe. As ações
 # (a regra de whitelist permanente) seguem o perfil, de propósito
 ROLE_BOUND = frozenset(entry['id'] for entry in CATALOGUE
-	if entry['role'] == ROLE_GLOBAL_ADMIN and entry['id'].startswith('config.'))
+	if entry['role'] == ROLE_GLOBAL_ADMIN and entry['id'].startswith('config.')) | frozenset((
+	# Expurgar tira e-mail da caixa de outras pessoas, no tenant inteiro: é ação
+	# destrutiva, e ação destrutiva é de admin ou acima. Um perfil pode tirá-la
+	# de um admin; nunca dá-la a um analista
+	'action.purge',))
 
 # Qualquer pessoa autenticada: o que o painel inteiro consulta para se montar
 PANEL = 'panel'
@@ -138,6 +144,10 @@ ENDPOINT_ITEMS = {
 	'obtain_emails_to_analyze': ('inbox', 'queues'),
 	'load_email_body': ('inbox', 'queues'),
 	'render_email_as_delivered': ('inbox', 'queues'),
+	# O documento do iframe "como foi entregue" (email_frame). O token só sai das
+	# duas rotas que renderizam — a da caixa e a do caso —, então abre para quem
+	# tem qualquer tela de uma delas, e o token responde só a quem o recebeu
+	'email_frame_document': ('inbox', 'queues') + CASES_READ,
 	'analyze_selected_emails': ('inbox', 'queues'),
 	'analyze_email': ('inbox', 'queues'),
 	# O painel em si (/) e o que ele lê para se montar (status do agendador e da
@@ -229,6 +239,16 @@ ENDPOINT_ITEMS = {
 	'update_responder': ('integr.bloqueio',),
 	'test_responder': ('integr.bloqueio',),
 	'block_indicators': ('action.block',),
+	# Expurgo (eop_purge): a aba Bloqueio mostra o card; ligar, trocar a
+	# credencial e testar é de quem expurga. `action.purge` está em ROLE_BOUND,
+	# então um perfil com a aba Bloqueio não dá a um analista o poder de ligar
+	# o expurgo do tenant
+	'get_eop_purge': ('integr.bloqueio', 'action.purge'),
+	'update_eop_purge': ('action.purge',),
+	'test_eop_purge': ('action.purge',),
+	'eop_purge_options': ('action.purge',),
+	'eop_purge_preview': ('action.purge',),
+	'eop_purge_execute': ('action.purge',),
 	'get_tickets': ('integr.tickets',),
 	'update_ticket_destination': ('integr.tickets',),
 	'test_ticket_destination': ('integr.tickets',),

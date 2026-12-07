@@ -144,14 +144,14 @@ jobs:
         # Gate: ALTA/CRÍTICA com correção disponível na imagem que vai para
         # produção falha o job. A base 3.14 é mantida (o build faz apt-get upgrade
         # e tira o pip), então um achado aqui é corrigível de verdade. Exceção só
-        # com prazo, em .trivyignore.yaml. Imagem do Trivy por digest (0.62.1):
+        # com prazo, em tools/trivyignore.yaml. Imagem do Trivy por digest (0.62.1):
         # tag de imagem também se move
         run: |
           status=0
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
             aquasec/trivy@sha256:fc10faf341a1d8fa8256c5ff1a6662ef74dd38b65034c8ce42346cf958a02d5d \
             image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            --ignorefile /out/.trivyignore.yaml \
+            --ignorefile /out/tools/trivyignore.yaml \
             --format table --output /out/trivy-image.txt bluephish:ci || status=$?
           {
             echo "### Trivy (imagem): ALTA/CRÍTICA com correção disponível"

@@ -260,9 +260,9 @@ manter duas listas de pendência é como se perde uma delas.
 - **Agora:** um conector parametrizado por configuração — endpoint, autenticação,
   parâmetros dinâmicos e o corpo JSON colado da documentação da ferramenta de
   destino. Atende qualquer API REST. Arquitetura em
-  [`docs/conectores-genericos.md`](docs/conectores-genericos.md); manual com
+  [`docs/conectores-genericos.md`](conectores-genericos.md); manual com
   tutoriais de Jira e TheHive em
-  [`docs/conectores-manual.md`](docs/conectores-manual.md).
+  [`docs/conectores-manual.md`](conectores-manual.md).
 - **O que sustenta a segurança disto, e não pode ser afrouxado depois:**
   - O renderizador **não é um interpretador**. Sem Jinja2, sem `eval`, sem
     `format()` com string do usuário. A gramática é `{{caminho.pontilhado}}` e

@@ -9,13 +9,19 @@ for a social-engineering assessment, and produces a verdict — `Safe`, `Suspici
 `Malicious` — recorded wherever you choose: local disk (the default), **Jira**, **TheHive**,
 any REST API through a generic connector, or any combination of them.
 
-It runs as four containers started by `setup.sh`: an nginx **vhost** (the only published
+It runs as four containers started by `docker/setup.sh`: an nginx **vhost** (the only published
 ports), an nginx **frontend**, the **API** and **PostgreSQL**, on separate Docker networks with
 TLS between them. TheHive and MISP are optional integrations installed apart from it
 ([`docs/integracoes/thehive.md`](docs/integracoes/thehive.md)), not part of the stack.
 
-> **Upgrading from 1.x?** Read the [CHANGELOG](CHANGELOG.md) first: 2.0 moves to Python 3.14,
-> PostgreSQL and a four-container stack, and the old `thephish` container has to go.
+> **New in 3.0:** purge delivered phishing from the tenant's mailboxes through Microsoft Defender
+> for Office 365 ([how to set it up](docs/en/configuration.md#5-purging-delivered-email)), image,
+> HTML and text attachment previews, the *Como entregue* view styled again, and a responsive
+> layout. The repository root is reorganised: the installer is now `./docker/setup.sh`.
+>
+> **Upgrading?** Read the [CHANGELOG](CHANGELOG.md) first. From 2.x it is a `git pull` and
+> `./docker/setup.sh`; from 1.x, 2.0 moved to Python 3.14, PostgreSQL and a four-container
+> stack, and the old `thephish` container has to go.
 
 This is an extended fork of [emalderson/ThePhish](https://github.com/emalderson/ThePhish),
 adding Microsoft 365 support, an automatic analysis scheduler, LLM-based social-engineering
@@ -23,14 +29,14 @@ and image analysis, SPF/DKIM/DMARC sender verification, an AI assistant beside e
 and enterprise authentication (mandatory TOTP two-factor, RBAC, CSRF, account lockout,
 audit logging).
 
-> **Architecture and migration reference:** [`BLUEPHISH_ARCHITECTURE.md`](BLUEPHISH_ARCHITECTURE.md)
+> **Architecture and migration reference:** [`BLUEPHISH_ARCHITECTURE.md`](docs/BLUEPHISH_ARCHITECTURE.md)
 > — data model, RBAC rules, routes, security design and known constraints.
 >
-> **Diagrams:** [`diagrams.md`](diagrams.md) — deployment, modules, the analysis pipeline,
+> **Diagrams:** [`diagrams.md`](docs/diagrams.md) — deployment, modules, the analysis pipeline,
 > the verdict chain, destinations, authentication, the SSRF guard and the audit trail,
 > drawn from the current code.
 >
-> **Changing the code with an AI agent?** Read [`CLAUDE.md`](CLAUDE.md) first — consulting
+> **Changing the code with an AI agent?** Read [`CLAUDE.md`](.claude/CLAUDE.md) first — consulting
 > the knowledge graph in `graphify-out/` before editing is mandatory here, because several
 > of this deployment's couplings fail silently.
 
@@ -42,7 +48,7 @@ audit logging).
 
 | | Minimum | Notes |
 |---|---|---|
-| Docker + Compose plugin | any recent version | `docker compose version` must work, and so must `docker info` for the user who runs the setup. On a server where Docker is root-only, run `sudo ./setup.sh` and put `sudo` in front of every `docker` command on this page |
+| Docker + Compose plugin | any recent version | `docker compose version` must work, and so must `docker info` for the user who runs the setup. On a server where Docker is root-only, run `sudo ./docker/setup.sh` and put `sudo` in front of every `docker` command on this page |
 | RAM and disk | no fixed minimum | the API, two nginx, a PostgreSQL and the folders of the recorded analyses. The 6 GB of RAM and ~25 GB of disk older versions asked for were Cassandra, TheHive and MISP, which are no longer part of the stack |
 | Ports free on localhost | 443 and 80 | the vhost, bound to `127.0.0.1` by default (`BLUEPHISH_BIND` in `docker/.env` opens it) |
 
@@ -51,7 +57,7 @@ audit logging).
 ```bash
 git clone https://github.com/zalvs/Bluephish.git
 cd Bluephish
-./setup.sh
+./docker/setup.sh
 ```
 
 `setup.sh` creates `docker/.env` with a freshly generated session key, protects the config
@@ -64,14 +70,14 @@ interface. It is safe to re-run — nothing already configured is overwritten.
 > [`docker/README.md`](docker/README.md#atualizando-de-uma-instalação-com-thehive-e-misp).
 
 > **On Windows, run it from Git Bash — not PowerShell or CMD.**
-> PowerShell does not execute `.sh` files: typing `./setup.sh` there just opens the script in
+> PowerShell does not execute `.sh` files: typing `./docker/setup.sh` there just opens the script in
 > whatever editor is associated with the extension (often VS Code), which looks like the
 > script "doing nothing".
 >
 > To stay in PowerShell, invoke Git's bash explicitly — note the full path, because the bare
 > `bash.exe` in `System32` is WSL, where Docker Desktop is usually not on the `PATH`:
 > ```powershell
-> & 'C:\Program Files\Git\bin\bash.exe' -lc "cd '/c/path/to/Bluephish' && ./setup.sh"
+> & 'C:\Program Files\Git\bin\bash.exe' -lc "cd '/c/path/to/Bluephish' && ./docker/setup.sh"
 > ```
 
 To do it manually instead, see [Manual setup](#manual-setup).
@@ -125,7 +131,7 @@ compiled from source.
 not to the cookie: close the tab and the next visit asks for credentials again, and the
 server revokes the session on its own once the tab stops reporting in. Reloading (F5) and
 opening the panel in a second tab both keep you signed in. See
-[`ROADMAP.md`](ROADMAP.md) §13 for how the two halves work.
+[`ROADMAP.md`](docs/ROADMAP.md) §13 for how the two halves work.
 
 **Corporate SSO** (Microsoft Entra ID, OpenID Connect) is optional and off until a
 `global_admin` configures it under *Settings → SSO*. Walkthrough:
@@ -270,9 +276,7 @@ mount, so rules survive a rebuild and you do not need to restart anything to add
 
 **Verdict emails** used to leave through Cortex's *Mailer* responder. They now go out over
 SMTP, configured in **Settings → E-mail → Servidor de envio (SMTP)**. There is **one switch per notice** in **Settings → Notifications** — analysis started, Safe, Malicious, and the errata, which starts off — plus the SMTP server's own switch in the E-mail tab, and a notice leaves only when its switch **and** the SMTP server are both on.
-notice** — analysis started, Safe, Malicious, and the errata, which starts off — plus the SMTP
-server's own switch below them, and a notice leaves only when its switch **and** the SMTP
-server are both on. A Suspicious verdict never mails the reporter, and a reanalysis mails
+A Suspicious verdict never mails the reporter, and a reanalysis mails
 nobody. The **Test** button opens the session, negotiates TLS and authenticates — and
 deliberately sends no message, so it never mails anyone by accident.
 
@@ -313,6 +317,21 @@ is how `nf.empresa.com.br@evil.com` reveals itself as a visit to evil.com.
 > verdict, the case, the notification — works without MISP. Details:
 > [`docs/integracoes/thehive.md`](docs/integracoes/thehive.md).
 
+### 5. Purging delivered email
+
+*New in 3.0, under Integrações → Bloqueio.* Blocking stops the next message; the purge removes the copies already
+delivered. On an analyzed case, **Expurgar no EOP** searches Microsoft Defender for the
+delivered emails that carry the indicators you tick (the case's URLs, URL domains and sender),
+shows the real counts (emails, copies, senders, recipients, subjects; an unrecorded sender
+is counted as unknown, never as zero), and after an explicit confirmation moves exactly those
+copies to each mailbox's Recoverable Items (*soft delete*, reversible). Admin or above only,
+and every step goes to the audit trail.
+
+It needs **Defender for Office 365 Plan 2** (or Microsoft 365 E5) and an Entra ID app with the
+Microsoft Graph application permissions `ThreatHunting.Read.All` and
+`SecurityAnalyzedMessage.ReadWrite.All`, with admin consent. The remediation endpoint is
+beta. Step by step: [`docs/en/configuration.md`](docs/en/configuration.md#5-purging-delivered-email).
+
 ---
 
 ## Everyday use
@@ -345,6 +364,8 @@ is how `nf.empresa.com.br@evil.com` reveals itself as a visit to evil.com.
 6. Open an analyzed case (**Analyzed emails** or **Work queues**) and use the **AI assistant**
    button to interrogate it: the case's context is loaded automatically, and the conversation
    is scoped to that case alone.
+7. If the phishing reached other mailboxes, an admin can purge it from the case with
+   **Expurgar no EOP** (Defender for Office 365; see [Purging delivered email](#5-purging-delivered-email)).
 
 ### Interface language
 
@@ -363,7 +384,7 @@ without a translation.
 | Role | Can do |
 |---|---|
 | `analyst` | List emails, analyze, reanalyze a kept original, decide a reclassification for the case, case AI assistant, read the whitelist, change own password |
-| `admin` | Everything above **plus** the settings (except corporate SSO and where the audit trail is stored), whitelist edits, blocking, reading the audit trail, and undoing a reclassification or teaching it to verdict memory |
+| `admin` | Everything above **plus** the settings (except corporate SSO and where the audit trail is stored), whitelist edits, blocking, purging delivered email (EOP), reading the audit trail, and undoing a reclassification or teaching it to verdict memory |
 | `global_admin` | Everything above **plus** user management, password and second-factor resets, corporate SSO, where the audit trail is stored, and permanent whitelist rules |
 
 Manage users under the **people** icon (visible to `global_admin` only).
@@ -399,7 +420,7 @@ docker compose exec bluephish tail -F /root/thephish/data/auth.log
 
 ## Manual setup
 
-If you prefer not to run `setup.sh`:
+If you prefer not to run `docker/setup.sh`:
 
 ```bash
 # 1. environment file with a session signing key
@@ -423,10 +444,12 @@ docker compose exec bluephish python3 manage.py create-admin
 
 | Path | Contents |
 |---|---|
-| `app/` | The Flask application (baked into the image at build time) |
-| `docs/` | Per-feature reference: LLM analysis, M365 OAuth, SSO, the generic connector, the TheHive integration |
+| `app/` | The Flask application and its tests (baked into the image at build time) |
+| `docker/` | Everything to install and run it: `setup.sh`, the compose file, the nginx images and the installation's state |
+| `docs/` | The architecture reference, roadmap, diagrams and per-feature guides (LLM analysis, M365 OAuth, SSO, the generic connector, the TheHive integration); English versions in `docs/en/` |
+| `tools/` | What is not part of the running application: the load test and the CI scanners' configuration (Semgrep, Trivy, gitleaks, hadolint) |
 | `docker/docker-compose.yml` | Four services: `vhost` (the only published ports, bound to `127.0.0.1` by default), `frontend`, `bluephish` (the API) and `db` (PostgreSQL) |
-| `docker/.env` | Settings — gitignored, created by `setup.sh` |
+| `docker/.env` | Settings — gitignored, created by `docker/setup.sh` |
 | `docker/secrets/` | **Back this up apart.** `master.key` (the vault) and `db.password` (PostgreSQL), created by `setup.sh` |
 | `docker/thephish_conf_files/` | Live configuration, bind-mounted and written by the app |
 | `docker/vol/` | **Persistent data — back this up.** PostgreSQL data in `vol/postgres/` (users and the platform's decisions), audit log, the recorded analyses, stored original messages, TLS keys |
@@ -452,7 +475,7 @@ messages.
 
 | Symptom | Cause and fix |
 |---|---|
-| `./setup.sh` opens VS Code (or an editor) instead of running | You are in PowerShell/CMD, which cannot execute `.sh` — it opens the file with the associated program. Use **Git Bash**, or call Git's bash explicitly (see [Quick start](#one-command)). |
+| `./docker/setup.sh` opens VS Code (or an editor) instead of running | You are in PowerShell/CMD, which cannot execute `.sh` — it opens the file with the associated program. Use **Git Bash**, or call Git's bash explicitly (see [Quick start](#one-command)). |
 | `set: pipefail\r: invalid option name`, or `bad interpreter` | The script was checked out with **CRLF** line endings. A `.gitattributes` now forces LF, so re-clone or fix the copy in place: `sed -i 's/\r$//' setup.sh`. |
 | Browser cannot reach the app | Use **`https://`** (not `http://`) and **`localhost`** — ports are bound to `127.0.0.1`, so the machine's LAN IP will not work by design. |
 | `port is already allocated` on 8080, right after an update | The container of the previous stack, `thephish`, is still running and holds the port. That installation needs the upgrade steps in [`docker/README.md`](docker/README.md#atualizando-de-uma-instalação-com-thehive-e-misp), not a plain `up`. |
@@ -460,7 +483,7 @@ messages.
 | Certificate warning | Expected on a fresh install: the vhost starts with a self-signed certificate. Accept it once, or install a real one in **Configurações → Certificados** (PEM, PFX or Let's Encrypt). |
 | `port is already allocated` on 443 or 80 | Another web server on the host holds the port. Set `BLUEPHISH_HTTPS_PORT` / `BLUEPHISH_HTTP_PORT` in `docker/.env`, or put that server in front of the vhost and list it in `BLUEPHISH_TRUSTED_PROXIES` together with `172.30.10.0/24,172.30.11.0/24`. |
 | Panel shows `502 Bad Gateway` | The frontend could not verify the API over the internal TLS hop. `docker compose logs frontend` says why; after replacing the internal CA, restart the API (`docker compose restart bluephish`). |
-| Logged out after every restart | There is no vault master key (`docker/secrets/master.key`) and no `THEPHISH_SECRET_KEY`. Run `./setup.sh`: it generates the key, and the application then keeps its session key in the vault. |
+| Logged out after every restart | There is no vault master key (`docker/secrets/master.key`) and no `THEPHISH_SECRET_KEY`. Run `./docker/setup.sh`: it generates the key, and the application then keeps its session key in the vault. |
 | No analyzer ran on an analysis | None is enabled, or none supports the observable types found. Check **Integrations → Analyzers**; the header there states how many are on. |
 | One analyzer reports nothing while the others work | Its own error travels with the report: `findings[].error` in the `report.json` the disk destination writes, and the analysis log (the live panel, or `docker logs bluephish`). The TheHive task log lists only what was flagged. A refused key, an expired quota and a 429 all say so verbatim. |
 | Verdict emails never arrive | Each notice has its own switch in **Settings → Notifications**, the SMTP server has another in **Settings → E-mail**, and both must be on. A Suspicious verdict never mails the reporter. Use the **Test** button — it authenticates without sending. |
@@ -473,7 +496,7 @@ messages.
 | The authenticator code is always rejected | TOTP is a clock, not a password: the phone's time must be right. Turn on automatic time (Android: *Authenticator → Settings → Time correction for codes*; iOS: *Settings → General → Date & Time → Set Automatically*). The server accepts ±30 s. |
 | Lost the phone with the authenticator | A `global_admin` clears the second factor in **Usuários → Resetar MFA**; the next sign-in asks to set it up again. If nobody can sign in, do it from the host: `docker compose exec bluephish python3 manage.py reset-mfa NAME`. |
 | LLM contributes nothing to verdicts | Check `docker logs bluephish` for a warning from `llm_analysis`. Analysis is fail-open: an unreachable model never blocks the pipeline. |
-| No emails listed | The queue lists every unread email whatever the analysis mode, so an empty queue means the mailbox could not be read or holds nothing unread. The queue's status line and `docker logs bluephish` name the provider error (for Gmail's daily download cap, see §7.7.1 of [`BLUEPHISH_ARCHITECTURE.md`](BLUEPHISH_ARCHITECTURE.md)). The analysis mode only changes what the automatic scheduler picks up. |
+| No emails listed | The queue lists every unread email whatever the analysis mode, so an empty queue means the mailbox could not be read or holds nothing unread. The queue's status line and `docker logs bluephish` name the provider error (for Gmail's daily download cap, see §7.7.1 of [`BLUEPHISH_ARCHITECTURE.md`](docs/BLUEPHISH_ARCHITECTURE.md)). The analysis mode only changes what the automatic scheduler picks up. |
 
 ---
 
@@ -520,7 +543,7 @@ messages.
   ever seen, password login refuses them outright, and *Reset password* is not offered for
   them — revocation belongs to the identity provider.
 - Before opening this to a wider network, read the *Known constraints and traps* section of
-  [`BLUEPHISH_ARCHITECTURE.md`](BLUEPHISH_ARCHITECTURE.md).
+  [`BLUEPHISH_ARCHITECTURE.md`](docs/BLUEPHISH_ARCHITECTURE.md).
 
 ## License
 

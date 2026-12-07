@@ -52,5 +52,16 @@
 - **SSO accounts have no password at all.** The stored hash is of a random value nobody has
   ever seen, password login refuses them outright, and *Resetar senha* is not offered for
   them: revocation belongs to the identity provider.
+- **The EOP purge is the one action that deletes something in other people's mailboxes**, so
+  it exists only for `admin` and `global_admin`, and an access profile never gives it to an
+  analyst. The removal is reversible (Recoverable Items), applies only the copies the person
+  saw in the preview, after an explicit confirmation, and every configuration change, test,
+  search and purge goes to the audit trail. The Entra ID app it uses can delete email across
+  the whole tenant: keep its credential like an administrator's. It only talks to fixed
+  Microsoft hosts (`login.microsoftonline.com`, `graph.microsoft.com`) and never follows a
+  redirect. Details in [Configuration](configuration.md#5-purging-delivered-email).
+- The *Como entregue* document is served from its own route (`/email-frame/<token>`) with its
+  own CSP, inside a `sandbox` iframe without scripts. The panel's CSP still has no
+  `'unsafe-inline'`; the token answers only whoever received it and expires in 2 hours.
 - Before opening this to a wider network, read the *Known constraints and traps* section of
-  the [architecture](../../BLUEPHISH_ARCHITECTURE.md).
+  the [architecture](../BLUEPHISH_ARCHITECTURE.md).

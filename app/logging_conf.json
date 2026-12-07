@@ -54,6 +54,11 @@
 			"level": "DEBUG",
 			"propagate": false
 		},
+		"eop_purge": {
+			"handlers": ["handler_console"],
+			"level": "INFO",
+			"propagate": false
+		},
 		"history": {
 			"handlers": ["handler_console"],
 			"level": "INFO",

@@ -19,9 +19,10 @@ SOC console. Four things must be impossible:
 1. **Script execution.** The markup is allow-listed — `<script>`, `<iframe>`,
    `<object>`, `<embed>`, `<form>`, `<svg>` and every `on*` attribute are
    removed, not escaped. The interface then renders the result inside a
-   `sandbox`ed iframe with no `allow-scripts`, and the page CSP
-   (`script-src 'self'`) is inherited by the `srcdoc` document. Three
-   independent layers, because this one is unforgiving.
+   `sandbox`ed iframe with no `allow-scripts`, whose document is served with a
+   CSP of its own (email_frame.FRAME_CSP: no script, no connection, images
+   only as data URIs). Three independent layers, because this one is
+   unforgiving.
 
 2. **Any request from the analyst's browser.** Not "any request at all" — that
    was the first version of this module, and it was wrong in the field: a
@@ -57,9 +58,13 @@ SOC console. Four things must be impossible:
    (see the constants below) and says so in the payload when it truncates,
    because a silently shortened email is a wrong one.
 
-Attachments are described, never returned: name, declared and real MIME type,
-size and SHA-256. The hash is the artifact — it goes into VirusTotal or MISP
-without the sample ever reaching the analyst's disk.
+Attachments are described, never returned as files: name, declared and real
+MIME type, size and SHA-256. The hash is the artifact — it goes into VirusTotal
+or MISP without the sample ever reaching the analyst's disk. Three kinds also
+get a *view*, built here and as inert as the body: a raster image (type read
+off the bytes, never SVG) as a data URI, an HTML file through the same
+sanitizer with nothing fetched, and a text file as text. Executables, PDFs,
+archives and Office documents stay hash-only. See `_attachment_preview`.
 """
 
 import email
@@ -131,6 +136,19 @@ FETCHABLE_IMAGE_TYPES = frozenset([
 	'image/png', 'image/jpeg', 'image/gif', 'image/webp',
 	'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/tiff',
 ])
+
+# Attachments that get a view next to their hash (`_attachment_preview`). The
+# same raster list, minus TIFF, which browsers other than Safari do not draw: a
+# broken-image icon is not a view.
+PREVIEW_IMAGE_TYPES = FETCHABLE_IMAGE_TYPES - frozenset(['image/tiff'])
+# A phone photo is 2–4 MB, and it is exactly the attachment an analyst needs to
+# see. Past this the entry says it was not shown, and why.
+MAX_PREVIEW_IMAGE_BYTES = 6 * 1024 * 1024
+MAX_PREVIEW_TEXT_BYTES = 256 * 1024
+# Every view of one email together. The layout is kept on disk and in the hot
+# cache (INBOX_RENDERED_MAX_BYTES), so this is what one email may cost them.
+MAX_PREVIEW_TOTAL_BYTES = 12 * 1024 * 1024
+HTML_ATTACHMENT_SUFFIXES = ('.html', '.htm', '.shtml', '.xhtml')
 
 
 # --- Allow lists -------------------------------------------------------------
@@ -428,12 +446,37 @@ def _find_attached_eml(msg):
 	return None
 
 
+class _InlineImages(dict):
+	"""`cid:` key -> data URI, remembering which ones the markup actually used.
+
+	An image part is only "inline" if the body shows it. One the body never
+	references — a photo sent from a phone with `Content-Disposition: inline` and
+	no HTML at all, a signature logo the markup dropped — would otherwise be in
+	neither the layout nor the attachment list: present in the message, absent
+	from the screen. `used` is how the render finds those and lists them.
+	"""
+
+	def __init__(self):
+		dict.__init__(self)
+		self.used = set()
+
+	def get(self, key, default = None):
+		value = dict.get(self, key, default)
+		if value is not None and value is not default:
+			self.used.add(value)
+		return value
+
+
 def _render_into(payload, msg, fetcher):
 	html_part = None
 	text_part = None
-	inline = {}
+	inline = _InlineImages()
 	inline_total = 0
 	seen = 0
+	# Described after the body is laid out: the body's own images come first in
+	# every budget, and an image part is only known to be unreferenced then
+	attachment_parts = []
+	image_parts = []
 
 	for part in msg.walk():
 		seen += 1
@@ -447,29 +490,38 @@ def _render_into(payload, msg, fetcher):
 		disposition = (part.get_content_disposition() or '').lower()
 		filename = part.get_filename()
 
-		# An inline image referenced from the markup by Content-ID. Embedded as a
-		# data URI so a real letterhead renders with no request made.
+		# An image the markup may reference by Content-ID. Embedded as a data URI
+		# so a real letterhead renders with no request made.
+		#
+		# A Content-ID does not make an image part of the body: Gmail stamps one
+		# on *every* attachment. Before this was known, an attached photo was
+		# taken for a letterhead the body never drew, and it vanished — neither
+		# laid out nor listed. So an image is registered for `cid:` lookups here
+		# and decided on after the markup is cleaned (see below).
 		cid = (part.get('Content-ID') or '').strip().strip('<>')
-		if part.get_content_maintype() == 'image' and (cid or disposition == 'inline'):
+		if part.get_content_maintype() == 'image' and (cid or disposition in ('inline', 'attachment')):
 			data = _payload_bytes(part)
 			if data is None:
 				continue
+			uri = None
 			if len(data) > MAX_INLINE_IMAGE_BYTES:
-				payload['truncated'].append('inline_image_size')
-				continue
-			if inline_total + len(data) > MAX_INLINE_TOTAL_BYTES:
-				payload['truncated'].append('inline_total_size')
-				continue
-			inline_total += len(data)
-			uri = _data_uri(mimetype, data)
-			if cid:
-				inline['cid:' + cid.lower()] = uri
-			if filename:
-				inline['cid:' + filename.lower()] = uri
+				if disposition != 'attachment':
+					payload['truncated'].append('inline_image_size')
+			elif inline_total + len(data) > MAX_INLINE_TOTAL_BYTES:
+				if disposition != 'attachment':
+					payload['truncated'].append('inline_total_size')
+			else:
+				inline_total += len(data)
+				uri = _data_uri(mimetype, data)
+				if cid:
+					inline['cid:' + cid.lower()] = uri
+				if filename:
+					inline['cid:' + filename.lower()] = uri
+			image_parts.append((part, filename, mimetype, disposition, uri))
 			continue
 
 		if disposition == 'attachment' or (filename and mimetype not in ('text/plain', 'text/html')):
-			_describe_attachment(payload, part, filename, mimetype)
+			attachment_parts.append((part, filename, mimetype))
 			continue
 
 		if mimetype == 'text/html' and html_part is None:
@@ -481,13 +533,24 @@ def _render_into(payload, msg, fetcher):
 	# being read, and the analyst needs its hash like any other
 	payload['headers'] = _headers(msg)
 	payload['text'] = text_part
-	payload['inlineCount'] = len(set(inline.values()))
 
 	if html_part is not None:
 		if len(html_part) > MAX_HTML_BYTES:
 			html_part = html_part[:MAX_HTML_BYTES]
 			payload['truncated'].append('html')
 		payload['html'] = _sanitize(payload, html_part, inline, fetcher)
+
+	payload['inlineCount'] = len(inline.used)
+
+	budget = {'bytes': 0}
+	for part, filename, mimetype in attachment_parts:
+		_describe_attachment(payload, part, filename, mimetype, budget)
+	# An image the body drew is part of the layout. One sent as an attachment is
+	# an attachment even when the markup also draws it, and one nobody draws
+	# would otherwise be on no screen at all
+	for part, filename, mimetype, disposition, uri in image_parts:
+		if disposition == 'attachment' or uri is None or uri not in inline.used:
+			_describe_attachment(payload, part, filename, mimetype, budget)
 
 
 def _payload_bytes(part):
@@ -501,7 +564,10 @@ def _decode_text(part):
 	raw = _payload_bytes(part)
 	if raw is None:
 		return None
-	charset = part.get_content_charset()
+	return _decode_bytes(raw, part.get_content_charset())
+
+
+def _decode_bytes(raw, charset):
 	for candidate in [charset, 'utf-8', 'ISO-8859-1']:
 		if not candidate:
 			continue
@@ -544,12 +610,18 @@ def _headers(msg):
 	return out
 
 
-def _describe_attachment(payload, part, filename, declared_mime):
-	"""Name, real type, size and SHA-256 — never the bytes.
+def _describe_attachment(payload, part, filename, declared_mime, budget = None):
+	"""Name, real type, size and SHA-256 — and a view, when one can be inert.
 
-	The hash is what an analyst pastes into VirusTotal or MISP. Returning the
-	file instead would put a live sample on the workstation of the person whose
-	job is to not run it, and some browsers would open it on the way down.
+	The hash is what an analyst pastes into VirusTotal or MISP. The file itself is
+	never returned: that would put a live sample on the workstation of the person
+	whose job is to not run it, and some browsers would open it on the way down.
+
+	What *is* returned, for three kinds only, is something to look at (see
+	`_attachment_preview`): the picture of an image, the layout of an HTML file
+	through the same sanitizer as the body, the text of a text file. An analyst
+	who cannot see the fake boleto or the credential page attached to a report
+	is triaging blind — that was the field complaint that brought this in.
 
 	The declared MIME type is kept next to the one `magic` reads off the content,
 	because a `.pdf` that is really a `application/x-dosexec` is not a detail —
@@ -575,7 +647,183 @@ def _describe_attachment(payload, part, filename, declared_mime):
 		entry['realType'] = ''
 	if len(data) <= MAX_HASH_BYTES:
 		entry['sha256'] = hashlib.sha256(data).hexdigest()
+	if budget is None:
+		budget = {'bytes': 0}
+	try:
+		preview, skipped = _attachment_preview(data, entry, part.get_content_charset(), budget)
+	except Exception:
+		log.error('Could not build the preview of attachment {0}: {1}'.format(
+			entry['name'], traceback.format_exc()))
+		preview, skipped = None, 'a visualização deste anexo falhou; o hash acima continua valendo'
+	if preview is not None:
+		entry['preview'] = preview
+	elif skipped:
+		entry['previewSkipped'] = skipped
 	payload['attachments'].append(entry)
+
+
+def _is_html_attachment(entry):
+	real = entry['realType']
+	if real == 'text/html':
+		return True
+	# `magic` calls a page that opens with a <script> block plain text. The bytes
+	# still have to be text: a ".html" that is really an executable is shown as
+	# what it is, not laid out
+	if not real.startswith('text/'):
+		return False
+	name = entry['name'].lower()
+	return entry['declaredType'] == 'text/html' or name.endswith(HTML_ATTACHMENT_SUFFIXES)
+
+
+MAX_FORM_ACTIONS = 10
+MAX_CONTROL_LABEL = 160
+
+
+def _inert_controls(html):
+	"""An attached page's form, redrawn as text the sanitizer will keep.
+
+	The body sanitizer drops `<form>`, `<input>` and `<button>` with everything
+	inside them, which is right for a message body and wrong for the attachment
+	that *is* a credential page: it would show the logo and the "Acesse sua conta"
+	heading over a hole where the login box was. So, for attachments only, each
+	control becomes a `<span>` saying what it was — a password field, a button
+	labelled "Entrar", a hidden field and its value — and each form a `<div>`
+	that prints where it posts. Nothing here can submit or run: the result still
+	goes through `_sanitize` and into the sandbox.
+
+	Returns the rewritten markup and what was found: the form destinations (the
+	indicator an analyst writes down, also shown outside the frame where the
+	page's own CSS cannot hide it) and how many script blocks were dropped — a
+	page assembled by script shows nearly nothing here, and the interface says
+	why rather than looking like an empty file.
+	"""
+	soup = bs4.BeautifulSoup(html, 'html.parser')
+	found = {'formActions': [], 'scripts': 0}
+
+	found['scripts'] = len(soup.find_all('script', limit = MAX_ELEMENTS))
+
+	for form in soup.find_all('form', limit = MAX_ELEMENTS):
+		action = (form.get('action') or '').strip()
+		target = action or '(a própria página, ou definido por script)'
+		if action and len(found['formActions']) < MAX_FORM_ACTIONS and action not in found['formActions']:
+			found['formActions'].append(action[:2048])
+		note = soup.new_tag('div')
+		note['class'] = 'bp-form-note'
+		note.string = 'Formulário — envia para: ' + target[:2048]
+		form.name = 'div'
+		form.attrs = {'class': 'bp-form'}
+		form.insert(0, note)
+
+	for tag in soup.find_all(['input', 'button', 'textarea', 'select'], limit = MAX_ELEMENTS):
+		if tag.parent is None:
+			# Inside a control already replaced (an <input> in a <button>)
+			continue
+		label, css = _control_label(tag)
+		# A block and a bracketed label, so each control reads as one even with no
+		# stylesheet at all — the frame inherits the page CSP, which may refuse it
+		block = soup.new_tag('div')
+		block['class'] = css
+		block.string = '[' + label[:MAX_CONTROL_LABEL] + ']'
+		tag.replace_with(block)
+
+	return str(soup), found
+
+
+def _control_label(tag):
+	name = (tag.get('name') or '').strip()
+	if tag.name == 'button':
+		return 'botão: ' + (tag.get_text(' ', strip = True) or '—'), 'bp-button'
+	if tag.name == 'select':
+		first = tag.find('option')
+		text = first.get_text(' ', strip = True) if first else ''
+		return 'lista: ' + (text or name or 'opções'), 'bp-field'
+	if tag.name == 'textarea':
+		return 'caixa de texto: ' + ((tag.get('placeholder') or '').strip() or name or '—'), 'bp-field'
+
+	kind = (tag.get('type') or 'text').strip().lower()
+	if kind in ('submit', 'button', 'reset', 'image'):
+		return 'botão: ' + ((tag.get('value') or '').strip() or kind), 'bp-button'
+	if kind == 'hidden':
+		# Often the victim's own address, pre-filled by whoever sent the page
+		return 'campo oculto {0} = {1}'.format(name or '?', (tag.get('value') or '').strip()), 'bp-hidden'
+	if kind in ('checkbox', 'radio'):
+		return 'caixa de seleção: ' + (name or kind), 'bp-field'
+	hint = (tag.get('placeholder') or '').strip() or name or kind
+	if kind == 'password':
+		return 'campo de senha: ' + hint, 'bp-field bp-password'
+	return 'campo: ' + hint, 'bp-field'
+
+
+def _attachment_preview(data, entry, charset, budget):
+	"""(preview, None), or (None, why there is none) — or (None, None) for a kind
+	that is never shown.
+
+	The type decided on is the one read off the bytes, never the declared one or
+	the extension: the attacker writes those.
+
+	* **image** — a raster type from the same list remote images are held to,
+	  so never SVG (a document that can carry script, not a picture). Handed to
+	  the browser as a data URI, which the page CSP (`img-src 'self' data:`)
+	  already admits and which cannot make a request.
+	* **html** — through `_sanitize`, the body's own allow-list: no script, no
+	  handler, no form, no href. With `fetcher=None`, deliberately: an attached
+	  page is a file the attacker built to be opened, and its remote resources
+	  are listed as blocked hosts — evidence — rather than fetched. The interface
+	  puts it in the same sandboxed iframe as the body.
+	* **text** — decoded and capped; the interface writes it with textContent.
+	"""
+	real = entry['realType']
+	size = len(data)
+
+	if real in PREVIEW_IMAGE_TYPES:
+		if size > MAX_PREVIEW_IMAGE_BYTES:
+			return None, 'imagem acima de {0} MB — não exibida; o hash continua valendo'.format(
+				MAX_PREVIEW_IMAGE_BYTES // (1024 * 1024))
+		if budget['bytes'] + size > MAX_PREVIEW_TOTAL_BYTES:
+			return None, 'limite de visualização deste e-mail atingido — imagem não exibida'
+		budget['bytes'] += size
+		return {'kind': 'image', 'src': _data_uri(real, data)}, None
+
+	if _is_html_attachment(entry):
+		if budget['bytes'] + min(size, MAX_HTML_BYTES) > MAX_PREVIEW_TOTAL_BYTES:
+			return None, 'limite de visualização deste e-mail atingido — página não exibida'
+		budget['bytes'] += min(size, MAX_HTML_BYTES)
+		html = _decode_bytes(data, charset)
+		frame = {'truncated': []}
+		if len(html) > MAX_HTML_BYTES:
+			html = html[:MAX_HTML_BYTES]
+			frame['truncated'].append('html')
+		html, controls = _inert_controls(html)
+		cleaned = _sanitize(frame, html, {}, None)
+		return {
+			'kind': 'html',
+			'html': cleaned,
+			'blockedHosts': frame.get('blockedHosts', []),
+			'blockedCount': frame.get('blockedCount', 0),
+			'truncated': frame['truncated'],
+			'formActions': controls['formActions'],
+			'scripts': controls['scripts'],
+		}, None
+
+	if real.startswith('text/'):
+		cut = data[:MAX_PREVIEW_TEXT_BYTES]
+		if budget['bytes'] + len(cut) > MAX_PREVIEW_TOTAL_BYTES:
+			return None, 'limite de visualização deste e-mail atingido — texto não exibido'
+		budget['bytes'] += len(cut)
+		# 'replace', not the strict fallback chain: the cut can land in the middle
+		# of a multibyte character, and one bad byte must not turn the whole text
+		# into Latin-1 noise
+		try:
+			text = cut.decode(charset or 'utf-8', 'replace')
+		except LookupError:
+			text = cut.decode('utf-8', 'replace')
+		return {
+			'kind': 'text',
+			'text': text,
+			'truncated': size > MAX_PREVIEW_TEXT_BYTES,
+		}, None
+
+	return None, None
 
 
 # --- Sanitizer ---------------------------------------------------------------
