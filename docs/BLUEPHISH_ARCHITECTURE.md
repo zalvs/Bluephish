@@ -342,6 +342,7 @@ ThePhish/
 │   ├── mailer.py                    # SMTP sender for the reporter notices (replaced the Mailer responder)
 │   ├── responders.py                # Blocking destinations: EOP + firewalls (§4.5.2)
 │   ├── responder_guides.py          # Prose shown on the blocking screen
+│   ├── eop_purge.py                 # Purging delivered email through Defender for Office 365 (§4.5.3)
 │   ├── history.py                   # Reads the disk archive; merges and dedupes every history source (§4.8)
 │   ├── case_insights.py             # Aggregates that history for the dashboards and the case detail
 │   ├── reclassification.py          # An analyst deciding a verdict: legitimate or malicious (§4.8.1)
@@ -373,7 +374,8 @@ ThePhish/
 │                                    #   volume_alerts.json · rendered/ (§7.11) · originals/ (§7.15)
 │                                    #   analises/ (Disk destination default) · yara/ (operator's YARA rules)
 │
-├── docker/
+├── docker/                         # Everything to install and run it
+│   ├── setup.sh                     # First run: docker/.env, protect the live config, compose up
 │   ├── docker-compose.yml           # One service, bluephish; port bound to 127.0.0.1
 │   ├── README.md                    # The container, and the upgrade from the stack that had TheHive
 │   ├── .env.example                 # Template for .env (setup.sh generates the real one)
@@ -387,17 +389,30 @@ ThePhish/
 │                                    #   (an installation from the stack that shipped TheHive and MISP
 │                                    #    also has cassandra-data/ · data/ · index/ · mysql/ here)
 │
-├── .github/workflows/python-app.yml # CI: install, flake8, compileall, unit tests; image build + suite inside it
-├── .github/dependabot.yml
-├── .github/ISSUE_TEMPLATE/ · pull_request_template.md · hooks/impeccable.json
+├── docs/                            # All the documentation:
+│   ├── README.md                    #   installation and operation (GitHub shows it on the repo page)
+│   ├── BLUEPHISH_ARCHITECTURE.md     #   this document
+│   ├── ROADMAP.md · diagrams.md
+│   └── llm-analysis, m365-oauth-setup, sso-entra-setup, conectores-genericos,
+│       conectores-manual, devsecops, integracoes/thehive
+│
+├── tools/                           # Not part of the running app:
+│   ├── loadtest/                    #   load and stress test (bash + curl)
+│   ├── semgrep/bluephish.yml        #   project SAST rules (CI gate)
+│   ├── trivyignore.yaml             #   Trivy baseline, with deadlines
+│   ├── gitleaksignore               #   triaged gitleaks findings
+│   └── hadolint.yaml                #   Dockerfile lint config
+│
+├── .github/                         # GitHub only reads these here:
+│   ├── workflows/python-app.yml     #   CI: install, flake8, compileall, unit tests; image build + suite inside it
+│   ├── workflows/security.yml       #   gitleaks, Bandit, Semgrep, Trivy, hadolint, SBOM
+│   ├── SECURITY.md · CODEOWNERS · dependabot.yml
+│   └── ISSUE_TEMPLATE/ · pull_request_template.md · hooks/impeccable.json
+├── .claude/CLAUDE.md                # Mandatory rules for AI agents (Claude Code reads it here)
+├── AGENTS.md                        # Points other agents to .claude/CLAUDE.md (they read it at the root)
 ├── .graphifyignore                  # Keeps generated and binary content out of the knowledge graph
 ├── .impeccable/config.json          # Shared exceptions of the design detector
-├── .gitattributes                   # LF endings for scripts and files read inside the container
-├── setup.sh                         # First run: docker/.env, protect the live config, compose up
-├── docs/                            # llm-analysis, m365-oauth-setup, sso-entra-setup,
-│                                    # conectores-genericos, conectores-manual, integracoes/thehive
-├── README.md · ROADMAP.md · diagrams.md · CLAUDE.md · AGENTS.md
-└── BLUEPHISH_ARCHITECTURE.md         # This document
+└── .gitattributes · .gitignore      # LF endings for scripts and files read inside the container
 ```
 
 ---
@@ -436,6 +451,7 @@ ROLES = [ROLE_ANALYST, ROLE_ADMIN, ROLE_GLOBAL_ADMIN]
 | Configure the session policy — auto logoff, maximum session, warning (Configurações → Segurança) | ❌ | ❌ | ✅ |
 | Configure the per-IP rate limit, the IP ban and the allowlist; unban an address (Configurações → Segurança) | ❌ | ❌ | ✅ |
 | Configure the login reCAPTCHA (Configurações → Segurança) | ❌ | ❌ | ✅ |
+| Purge delivered email from the tenant's mailboxes (Expurgar no EOP — preview, then confirmation; audited). A profile can take it from an admin, never give it to an analyst (`ROLE_BOUND`) | ❌ | ✅ | ✅ |
 
 ### 3.2 Enforcement
 
@@ -561,7 +577,7 @@ object id and an App Role value are accepted; App Roles are recommended.
 
 Accounts provisioned this way carry `auth_source = 'sso'` and **no usable password**: the
 stored hash is of a random value, password login refuses them before checking it, and
-`change_password` rejects them outright. Setup guide: [`docs/sso-entra-setup.md`](docs/sso-entra-setup.md).
+`change_password` rejects them outright. Setup guide: [`docs/sso-entra-setup.md`](sso-entra-setup.md).
 
 ---
 
@@ -1409,6 +1425,65 @@ Routes: `GET /api/responders`, `POST /api/responders/<id>`, `POST /api/responder
 and `POST /api/block`, all `@requires_admin` like the whitelist, which is literally the
 inverse action.
 
+### 4.5.3 Purging delivered email (`eop_purge.py`)
+
+Blocking stops the next message; the purge removes the copies that already landed. It is
+the one action in this application that deletes something in other people's mailboxes,
+tenant-wide, so it is built as a three-step flow that cannot skip a step, and every step is
+re-checked on the server.
+
+- **Provider: Microsoft Defender for Office 365 Plan 2** (or Microsoft 365 E5), through
+  Microsoft Graph — `POST /v1.0/security/runHuntingQuery` to find the copies
+  (`EmailEvents` joined to `EmailUrlInfo`; application permission
+  `ThreatHunting.Read.All`) and `POST /beta/security/collaboration/analyzedEmails/remediate`
+  to remove them (`SecurityAnalyzedMessage.ReadWrite.All`). The remediate endpoint is
+  **beta**; without Plan 2 Graph answers "Invalid subscription", and the message says so.
+  Exchange Online PowerShell's `New-ComplianceSearchAction -Purge` was rejected: it needs
+  certificate auth and the Search And Purge role, and removes at most 10 items per mailbox.
+- **Indicators come only from the case.** The screen offers the case's URL, URL-domain and
+  sender observables; the preview route rebuilds that list (`eop_purge_case`) and refuses
+  anything else (audited as refused). A domain matches its subdomains (`UrlDomain endswith
+  ".domain"`); a URL matches with and without scheme and trailing slash. Values reach KQL
+  only through `kql_string`, which escapes and refuses control characters.
+- **A broad indicator is flagged, not refused.** The case's observables come from an email
+  the attacker wrote, so a phishing that links to `microsoft.com` or spoofs an internal
+  sender turns that into an offered indicator. `wide_reason()` marks the organisation's own
+  domains (taken from the monitored mailboxes) and a fixed list of large providers — the
+  domain itself or a parent, never an attacker subdomain under it — and an internal sender.
+  The screen warns beside the indicator and again in the preview, the confirmation says
+  so, and the audit line records it.
+- **The window stays inside the 30 days advanced hunting keeps.** An older start is refused
+  with that reason instead of returning an empty result that would read as "nothing was
+  delivered".
+- **The preview is the real numbers, and only them.** Distinct messages, copies (one per
+  recipient mailbox), senders, recipients, subjects. An unrecorded sender is a counted
+  "unknown", never dropped; copies already outside a mailbox (quarantine, dropped, blocked)
+  are listed apart and excluded; the monitored mailbox is excluded so the reports
+  themselves stay (by its configured address — an alias of it is not recognised); past 2,000 copies the result is flagged truncated and **no purge is
+  offered** over an incomplete list.
+- **The purge applies exactly what was previewed.** The preview stores the copies under a
+  one-shot token bound to the user and the case (`PreviewStore`, in memory, 15 minutes);
+  the purge route takes that token, requires `confirm: true` and the copy count the person
+  saw, and sends those copies — nothing is re-queried between the two. A token for another
+  user or case is neither used nor burned, and one person keeps at most five live previews,
+  so consulting in a row never drops someone else's.
+- **Soft delete only.** `softDelete` moves each copy to Recoverable Items, reversible from
+  the Defender portal. Batches of 100; each batch is its own Action Center entry, and the
+  screen says "sent", not "purged": Graph answers 202 and the removal runs later. Action
+  Center links are passed through only for `https://security.microsoft.com/`.
+- **Admin or above, always.** `action.purge` is in `access_profiles.ROLE_BOUND`, and it
+  also gates saving and testing the configuration: a profile with the Bloqueio tab shows
+  the card, never switches the tenant's purge on. Every
+  configuration change, test, preview (with the counts) and purge (with the batches and
+  links) goes to the audit trail.
+- **Fixed Microsoft hosts only** (`login.microsoftonline.com`, `graph.microsoft.com`), so,
+  like EOP blocking, it is outside the `validate_destination()` chain; redirects are refused,
+  and the tenant id is validated as a GUID or domain because it is part of the token URL.
+
+Routes: `GET`/`POST /api/eop-purge` and `POST /api/eop-purge/test` (Integrações → Bloqueio),
+`GET /api/cases/<ref>/purge`, `POST /api/cases/<ref>/purge/preview` and
+`POST /api/cases/<ref>/purge`, all `@requires_admin`.
+
 ### 4.6 Audit log
 
 Written to `data/auth.log` (bind-mounted, survives rebuilds), or `data/<folder>/auth.log`
@@ -1738,6 +1813,12 @@ No session → redirect to `/login?next=<path>`. A session without the role → 
 | POST | `/api/responders/<id>` | Save one destination's credentials and settings (`admin`) |
 | POST | `/api/responders/<id>/test` | Read-only connectivity probe — never blocks (`admin`) |
 | POST | `/api/block` | Block indicators at the chosen destinations (`admin`, audited) |
+| GET | `/api/eop-purge` | Purge configuration, without the secret (`admin`, §4.5.3) |
+| POST | `/api/eop-purge` | Save the purge credential and switch (`admin`, audited) |
+| POST | `/api/eop-purge/test` | Read-only probe of both Graph permissions — never purges (`admin`, audited) |
+| GET | `/api/cases/<ref>/purge` | The case's indicators the purge can search (`admin`) |
+| POST | `/api/cases/<ref>/purge/preview` | Search Defender and return the real counts plus a one-shot token (`admin`, audited) |
+| POST | `/api/cases/<ref>/purge` | Soft-delete exactly the previewed copies (`admin`, `confirm` required, audited) |
 | GET | `/api/audit` | Audit trail page with filters `user`, `email`, `event`, `outcome`, `q`, `range` or `from`/`to`, `limit`, `offset` (`admin`, §4.6.1) |
 | GET | `/api/audit/export` | The filtered trail as CSV (`admin`, audited as `audit_export`) |
 | GET | `/api/audit/assistant/context` | What the audit assistant reads: window, record count, sample size, model (`admin`) |
@@ -2416,10 +2497,20 @@ IP, a logo served from infrastructure worth knowing about — none of that survi
    silently shortens the email, and a shortened email is a different one.
 2. **The frame grants nothing.** `<iframe sandbox>` with no value at all — no
    `allow-scripts`, no `allow-same-origin`.
-3. **The frame inherits this page's CSP.** It is a `srcdoc` document, so `script-src 'self'`
-   and `img-src 'self' data:` apply inside it. That policy — written for §7.4, for entirely
-   unrelated reasons — happens to be exactly right for hostile mail: images that arrived
-   with the message render, anything that would touch the network does not.
+3. **The frame's document has a CSP of its own.** It is served by `/email-frame/<token>`
+   (`email_frame.py`) with `sandbox; default-src 'none'; img-src data:; style-src
+   'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`: no script,
+   no connection, images only as the data URIs the server already made of them — and the
+   email's own inline styles, which the console's policy refuses. The token is registered by
+   the render routes for the markup `email_render` produced and answers only the analyst it
+   was rendered for; the browser never sends markup back.
+
+> **Trap:** it was a `srcdoc` until December 2026, and a `srcdoc` (like a `blob:`) inherits
+> the page's CSP. When §7.4 took `'unsafe-inline'` out of `style-src`, every `style=""`,
+> every `<style>` and the frame's own stylesheet were refused: emails rendered in Times on
+> white, no colours, no layout, no button — with zero CSP violations on the console itself,
+> which is what got measured. Never move the document back into the page, and never loosen
+> the console's policy for it. `test_frontend_contract.py` fails if `srcdoc` comes back.
 
 > **Trap:** the temptation to add `allow-same-origin` is real and specific. Without it the
 > page cannot measure the document, which is why the frame has a fixed height and its own
@@ -2471,6 +2562,26 @@ reads off the content, size and SHA-256. The hash is the artifact: it goes into 
 MISP without the sample reaching the workstation of the person whose job is to not run it.
 Keeping the declared and real types side by side is what turns a `.pdf` that is really an
 `application/x-dosexec` from a detail into the finding.
+
+**Three kinds of attachment also get a view** (`email_render._attachment_preview`), because an
+analyst who cannot see the fake boleto or the credential page attached to a report is triaging
+blind. The type that decides is the one `magic` reads off the bytes, never the name or the
+declared type. A raster image (never SVG, never past 6 MB) goes to the browser as a data URI,
+which `img-src 'self' data:` already admits. An HTML file goes through the body's own
+sanitizer with **nothing fetched** (its remote resources are listed as blocked hosts), into the
+same sandboxed iframe; its form controls, which the body sanitizer drops whole, are first
+redrawn as inert text ("campo de senha", "Formulário — envia para: …"), and the form
+destinations are also printed outside the frame, where the page's own CSS cannot hide them. A
+text file comes back as text, written with `textContent`. Everything else — executables, PDFs,
+archives, Office documents — stays hash-only. All of it together is capped per email
+(`MAX_PREVIEW_TOTAL_BYTES`), and an attachment that was not shown says why.
+
+**A Content-ID does not make an image inline.** Gmail stamps one on every attachment. Until
+December 2026 an attached photo was taken for a letterhead the body never drew and vanished —
+on no screen at all. An image is now part of the layout only if the markup references it; an
+image sent as an attachment, or one nobody draws, is listed with the other attachments. Stored
+layouts carry `render_store.LAYOUT_FORMAT`, so a renderer change like this one re-lays out the
+queue instead of serving the old view, which otherwise survives a rebuild by design.
 
 **On a forwarded report, the attachment is what gets rendered** — not the covering note
 somebody wrote around it. The payload says which of the two it picked, in words, above the
@@ -2563,6 +2674,33 @@ and a row's own inset plus its padding equals that gutter — so a sender in a l
 on the same vertical line as the title above it. Content width follows the content's role,
 not the screen: forms and settings take `--column` and centre; card grids and tables stay
 full-bleed.
+
+**The breakpoints are container queries in rem, not media queries in px.** `.app` is the
+query container (`container: shell / inline-size`) and the shell has three steps, published
+to JS as `--shell-mode` on `#conteudo` (`shell_mode()` / `sync_shell()` in `bluephish.js`):
+
+| Step | Applies below | What changes |
+|---|---|---|
+| `wide` | — | sidebar 14.75rem, list 21rem, detail ≥ 26rem |
+| `compact` | 68.75rem | sidebar 13rem, list 17rem, detail ≥ 20rem; sidebar starts collapsed when there is no saved choice |
+| `drawer` | 53.75rem | rail always visible, sidebar becomes an overlay drawer with a scrim (its own `::after`), panes stack, list capped at 65dvh, the dock moves to the foot of the rail |
+
+A media query measures the window in CSS px and never sees the root font size, so the dock's
+text-size control (which sets `font-size` on `<html>`) grew every column by 25% while the
+px breakpoint still thought they fitted — that was the remaining "quebra com fonte grande".
+A rem threshold in a container query resolves against the root font: browser zoom, the
+browser's font preference and the dock control all move the same step. Three rules follow:
+
+- Anything inside `.app` that needs a breakpoint uses `@container shell (… rem)`. Only what
+  lives outside `.app` (modals, toast, idle warning, the login screen) keeps `@media`, in
+  `em` so at least the browser's font preference reaches it.
+- `.app` cannot query itself, so its own box never changes per step; that is why the dock's
+  reserved 46px is a `margin-right` on `#conteudo` and not padding on `.app`.
+- Grid minimums are `minmax(min(Xrem, 100%), 1fr)`: the `min()` keeps a track from being
+  wider than its container on a narrow screen.
+
+The drawer opening and closing is navigation, not preference: `toggle_sidebar()` does not
+persist it, `show_view()` and `Esc` close it.
 
 ---
 

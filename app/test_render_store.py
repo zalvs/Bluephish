@@ -7,6 +7,7 @@ better copy winning, and a write that is interrupted leaving nothing behind.
 Run with:  python -m unittest test_render_store   (from the app/ directory)
 """
 
+import json
 import os
 import shutil
 import tempfile
@@ -139,6 +140,23 @@ class SurvivingARestart(StoreTestCase):
 				with open(os.path.join(self.directory, name), 'w') as handle:
 					handle.write('not json')
 		self.assertIsNone(self.store().status('1', 1))
+
+	def test_a_layout_from_an_older_renderer_is_laid_out_again(self):
+		# Layouts survive a rebuild on purpose — which is exactly why one built
+		# before attachments had a view would otherwise be served forever
+		store = self.store()
+		store.put('1', 1, layout('a'), layout_only = True)
+		for name in self.files():
+			if name.endswith(render_store.META_SUFFIX):
+				path = os.path.join(self.directory, name)
+				with open(path) as handle:
+					meta = json.load(handle)
+				meta.pop('format', None)
+				with open(path, 'w') as handle:
+					json.dump(meta, handle)
+		reopened = self.store()
+		self.assertIsNone(reopened.status('1', 1))
+		self.assertEqual(self.files(), [])
 
 	def test_eviction_order_continues_after_a_restart(self):
 		# The sequence is persisted, so "oldest" still means oldest

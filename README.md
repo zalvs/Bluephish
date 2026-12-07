@@ -15,10 +15,18 @@ API REST por um conector genérico, ou o TheHive.
 - Controle de acesso por papéis, **autenticação em dois fatores** obrigatória, SSO e trilha de auditoria.
 - Sessão em JWT estrito, cofre de segredos (AES-256-GCM), perfis de acesso, limite por IP e reCAPTCHA opcional.
 - Feeds públicos de inteligência com consulta offline e um panorama externo de ameaças.
+- **Expurgo no EOP:** tira das caixas do tenant o phishing já entregue, pelo Microsoft Defender
+  for Office 365, com prévia dos números reais, confirmação e exclusão reversível.
 - Quatro contêineres (vhost, frontend, API e PostgreSQL) em redes separadas, subidos por um script. TheHive, Jira e LLM são opcionais.
 
-> **Atualizando da 1.x?** Leia o [CHANGELOG](CHANGELOG.md) antes: a 2.0 passa para Python 3.14,
-> PostgreSQL e uma stack de quatro contêineres, e o contêiner antigo `thephish` precisa sair.
+> **Novo na 3.0:** expurgo do phishing entregue pelo Defender for Office 365
+> ([como configurar](docs/configuracao.md#5-expurgo-de-e-mails-entregues)), visualização de anexos
+> de imagem, HTML e texto, a visão *Como entregue* com estilo de novo e uma interface responsiva.
+> A raiz do repositório foi reorganizada: o instalador agora é `./docker/setup.sh`.
+>
+> **Atualizando?** Leia o [CHANGELOG](CHANGELOG.md) antes. Da 2.x é um `git pull` e o
+> `./docker/setup.sh`; da 1.x, a 2.0 passou para Python 3.14, PostgreSQL e uma stack de quatro
+> contêineres, e o contêiner antigo `thephish` precisa sair.
 
 O Bluephish nasceu inspirado no [ThePhish](https://github.com/emalderson/ThePhish) e hoje é
 um projeto independente. Se você conhece o original e quer ver como os dois se diferenciam,
@@ -28,17 +36,17 @@ leia [Bluephish e ThePhish](docs/bluephish-vs-thephish.md).
 
 | | |
 |---|---|
-| [Configuração](docs/configuracao.md) | Caixa de e-mail, IA, destinos, analisadores e a whitelist |
+| [Configuração](docs/configuracao.md) | Caixa de e-mail, IA, destinos, analisadores, a whitelist e o expurgo no EOP |
 | [Dúvidas gerais](docs/duvidas-gerais.md) | Como trocar o certificado, a porta, atualizar, fazer backup e outras perguntas comuns |
 | [Solução de problemas](docs/solucao-de-problemas.md) | O que fazer quando algo dá errado, sintoma por sintoma |
 | [Integrações opcionais](docs/integracoes/thehive.md) | TheHive e MISP |
 | [DevSecOps](docs/devsecops.md) | A esteira de segurança do CI e o que ainda depende do dono do repositório |
 | [Novidades e atualização](CHANGELOG.md) | O que mudou em cada versão e como atualizar |
 | [Segurança](docs/seguranca.md) | Exposição de rede, autenticação e o que sai da máquina |
-| [Arquitetura](BLUEPHISH_ARCHITECTURE.md) | Modelo de dados, papéis, rotas e restrições conhecidas (em inglês) |
-| [Diagramas](diagrams.md) | O pipeline, a cadeia do veredito e a stack, desenhados a partir do código (em inglês) |
+| [Arquitetura](docs/BLUEPHISH_ARCHITECTURE.md) | Modelo de dados, papéis, rotas e restrições conhecidas (em inglês) |
+| [Diagramas](docs/diagrams.md) | O pipeline, a cadeia do veredito e a stack, desenhados a partir do código (em inglês) |
 
-> **Vai mudar o código com um agente de IA?** Leia o [`CLAUDE.md`](CLAUDE.md) antes:
+> **Vai mudar o código com um agente de IA?** Leia o [`CLAUDE.md`](.claude/CLAUDE.md) antes:
 > consultar o grafo de conhecimento em `graphify-out/` antes de editar é obrigatório aqui,
 > porque vários acoplamentos falham em silêncio.
 
@@ -61,7 +69,7 @@ da imagem.
   dura depende da sua CPU.
 
 > **No Windows, execute os próximos passos pelo Git Bash, e não pelo PowerShell nem pelo
-> CMD.** O PowerShell não executa arquivos `.sh`: digitar `./setup.sh` lá apenas abre o
+> CMD.** O PowerShell não executa arquivos `.sh`: digitar `./docker/setup.sh` lá apenas abre o
 > script num editor. O Git Bash vem com o Git para Windows.
 
 ### 2. Baixe o projeto
@@ -79,7 +87,7 @@ cd Bluephish
 ### 4. Execute a instalação
 
 ```bash
-./setup.sh
+./docker/setup.sh
 ```
 
 O script cria o `docker/.env`, gera a chave mestra do cofre e a senha do PostgreSQL em
@@ -193,13 +201,17 @@ O menu lateral tem três grupos: **PRINCIPAL** (as telas de trabalho), **ADMINIS
    - **Visão Executiva** resume os indicadores do período.
    - O **Assistente IA**, ao lado do caso aberto, responde perguntas sobre aquele caso.
    - **Panorama externo** cruza as notícias de ameaças das fontes públicas com os seus casos.
+7. Se o phishing chegou a outras caixas, um admin pode expurgá-lo pelo caso, com **Expurgar no
+   EOP**: escolhe os indicadores e o período, confere a prévia com os números reais e confirma.
+   Precisa do Defender for Office 365 Plano 2; veja
+   [Configuração](docs/configuracao.md#5-expurgo-de-e-mails-entregues).
 
 ### Papéis
 
 | Papel | O que enxerga e pode fazer |
 |---|---|
 | `analyst` | Telas do grupo PRINCIPAL: listar e analisar e-mails, reanalisar um original guardado, decidir uma reclassificação, usar o assistente IA do caso, ler a whitelist. Em **Minha conta**, troca a própria senha |
-| `admin` | Tudo isso **mais** Configurações, Integrações e Auditoria (exceto SSO corporativo e onde a trilha de auditoria é guardada), edições da whitelist e desfazer uma reclassificação |
+| `admin` | Tudo isso **mais** Configurações, Integrações e Auditoria (exceto SSO corporativo e onde a trilha de auditoria é guardada), edições da whitelist, bloquear indicadores, expurgar no EOP e desfazer uma reclassificação |
 | `global_admin` | Tudo isso **mais** Usuários, reinício de senha e de segundo fator, SSO corporativo, o local da trilha de auditoria e regras permanentes da whitelist |
 
 ## Comandos comuns
@@ -226,10 +238,12 @@ docker compose down                     # para (os dados em vol/ e secrets/ são
 
 | Caminho | Conteúdo |
 |---|---|
-| `app/` | A aplicação, embutida na imagem na hora do build |
-| `docs/` | Documentação em português; a versão em inglês fica em `docs/en/` |
+| `app/` | A aplicação e os testes dela, embutidos na imagem na hora do build |
+| `docker/` | Tudo para instalar e rodar: `setup.sh`, o arquivo compose, as imagens do nginx e o estado da instalação |
+| `docs/` | Documentação em português, a arquitetura, o roadmap e os diagramas; a versão em inglês dos guias fica em `docs/en/` |
+| `tools/` | O que não faz parte da aplicação no ar: o teste de carga e as configurações dos scanners do CI (Semgrep, Trivy, gitleaks, hadolint) |
 | `docker/docker-compose.yml` | Quatro serviços: `vhost` (as únicas portas publicadas, em `127.0.0.1` por padrão), `frontend`, `bluephish` (a API) e `db` (PostgreSQL) |
-| `docker/.env` | Ajustes da instalação: ignorado pelo git, criado pelo `setup.sh` |
+| `docker/.env` | Ajustes da instalação: ignorado pelo git, criado pelo `docker/setup.sh` |
 | `docker/secrets/` | **Faça backup à parte.** `master.key` (o cofre) e `db.password` (PostgreSQL), criados pelo `setup.sh` |
 | `docker/thephish_conf_files/` | Configuração viva, escrita pela aplicação |
 | `docker/vol/` | **Dados persistentes: faça backup.** PostgreSQL em `vol/postgres/`, log de auditoria, mensagens guardadas, certificados |

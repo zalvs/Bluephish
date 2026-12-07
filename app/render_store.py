@@ -42,6 +42,12 @@ PAYLOAD_SUFFIX = '.json'
 META_SUFFIX = '.meta.json'
 TEMP_SUFFIX = '.tmp'
 
+# What a stored layout contains. Raised when email_render starts producing
+# something an old layout lacks, because a layout survives a rebuild by design:
+# without this, the emails already in the queue would keep the old view forever.
+# 2: attachments carry their view (an attached image used to vanish entirely).
+LAYOUT_FORMAT = 2
+
 
 class RenderStore:
 
@@ -112,7 +118,8 @@ class RenderStore:
 			'layoutOnly': bool(layout_only),
 			'bytes': len(data),
 			'stored': time.time(),
-			'sequence': self._sequence
+			'sequence': self._sequence,
+			'format': LAYOUT_FORMAT
 		}
 		self._write(self._meta_path(key), json.dumps(meta).encode('utf-8'))
 		self.index[mail_uid] = meta
@@ -169,6 +176,11 @@ class RenderStore:
 				continue
 			if (not isinstance(meta, dict) or meta.get('key') != key or not meta.get('uid')
 					or not os.path.isfile(self._payload_path(key))):
+				self._remove(path)
+				continue
+			if meta.get('format') != LAYOUT_FORMAT:
+				# Built by an older renderer: laid out again rather than served
+				# missing what this one shows. The payload goes with the loop below
 				self._remove(path)
 				continue
 			keys_with_meta.add(key)

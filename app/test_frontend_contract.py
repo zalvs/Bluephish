@@ -140,13 +140,19 @@ class TheRenderedEmailStaysInert(unittest.TestCase):
 		self.assertNotIn('allow-top-navigation', tag)
 		self.assertNotIn('allow-modals', tag)
 
-	def test_the_markup_is_assigned_as_a_property_not_an_attribute(self):
-		# frame.srcdoc = ... é atribuição de propriedade. setAttribute('srcdoc')
-		# seria escrever marcação de terceiro dentro de outra marcação
+	def test_the_markup_never_passes_through_the_page(self):
+		# O documento do frame vem do servidor, com CSP própria (email_frame.py).
+		# Um srcdoc — por propriedade ou atributo — herdaria a CSP do painel, que
+		# recusa todo estilo inline: o e-mail voltaria a aparecer em Times, sem
+		# cor, sem erro em lugar nenhum
 		script = read(SCRIPT)
-		self.assertIn('frame.srcdoc =', script)
-		self.assertNotIn("setAttribute(\"srcdoc\"", script)
+		self.assertNotIn('srcdoc =', script)
+		self.assertNotIn('setAttribute("srcdoc"', script)
 		self.assertNotIn("setAttribute('srcdoc'", script)
+		self.assertIn('return "/email-frame/" + encodeURIComponent(token)', script)
+		for frame in ('frame.src = frame_src(payload.frame', 'frame.src = frame_src(preview.frame',
+				'$("caseMailFrame").src = frame_src(payload.frame'):
+			self.assertIn(frame, script)
 
 	def test_the_text_view_is_the_default(self):
 		# Abrir uma denúncia já dentro do layout escolhido pelo atacante é coisa
@@ -163,10 +169,10 @@ class TheRenderedEmailStaysInert(unittest.TestCase):
 		# "Como entregue" mostra a mensagem como a caixa de e-mail mostraria. O
 		# destino impresso ao lado de cada link é do botão "Mostrar URLs": se a
 		# regra voltar a valer sem a classe, toda mensagem passa a vir poluída
+		# A folha do frame é do servidor (email_frame.FRAME_CSS, testada em
+		# test_email_frame); aqui fica o lado da página: o botão e o parâmetro
 		script = read(SCRIPT)
-		self.assertNotIn('".bp-link::after', script)
-		self.assertIn('"body.show-urls .bp-link::after', script)
-		self.assertIn('"body.show-urls .bp-mismatch', script)
+		self.assertIn('+ "?urls=" + (urls_visible ? "1" : "0")', script)
 		self.assertIn('let preview_urls_visible = false;', script)
 		self.assertIn('let case_mail_urls_visible = false;', script)
 		markup = without_comments(read(TEMPLATE))
@@ -176,3 +182,35 @@ class TheRenderedEmailStaysInert(unittest.TestCase):
 
 if __name__ == '__main__':
 	unittest.main()
+
+
+STYLESHEET = os.path.join(BASE, 'static', 'assets', 'css', 'bluephish.css')
+
+
+class TheShellFollowsTheTextSize(unittest.TestCase):
+	"""O degrau do layout precisa enxergar o controle aA (§7.13).
+
+	Uma consulta de mídia em px mede a janela e ignora o font-size do <html>, que
+	é o que o aA muda: no tamanho grande as colunas cresciam 25% e o degrau
+	continuava achando que cabia — a tela quebrava sem erro nenhum. Por isso o
+	shell é um contêiner de consulta em rem, e o JS lê o degrau do CSS."""
+
+	def setUp(self):
+		self.css = re.sub(r'/\*.*?\*/', '', read(STYLESHEET), flags = re.S)
+		self.js = read(SCRIPT)
+
+	def test_no_breakpoint_is_in_px(self):
+		self.assertEqual(re.findall(r'@(?:media|container)[^{]*\d+px', self.css), [])
+
+	def test_the_app_is_the_shell_container(self):
+		self.assertRegex(self.css, r'\.app\s*\{[^}]*container:\s*shell\s*/\s*inline-size')
+
+	def test_every_mode_the_script_reads_is_published_by_the_stylesheet(self):
+		published = set(re.findall(r'--shell-mode:\s*([a-z]+)', self.css))
+		read_by_js = set(re.findall(r'shell_mode\(\)\s*[!=]==\s*"([a-z]+)"', self.js))
+		self.assertEqual(published, {'wide', 'compact', 'drawer'})
+		self.assertTrue(read_by_js)
+		self.assertLessEqual(read_by_js, published)
+
+	def test_the_script_has_no_px_breakpoint_of_its_own(self):
+		self.assertNotRegex(self.js, r'matchMedia\([^)]*px')

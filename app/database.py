@@ -73,7 +73,7 @@ def _read_password():
 			password = handle.read().strip()
 	except OSError as error:
 		raise DatabaseConfigError('BLUEPHISH_DB_HOST está definido, mas a senha do banco não abriu ({0}: {1}). '
-			'Rode ../setup.sh para gerar docker/secrets/db.password'.format(path, error.strerror or error))
+			'Rode docker/setup.sh para gerar docker/secrets/db.password'.format(path, error.strerror or error))
 	if not password:
 		raise DatabaseConfigError('O arquivo de senha do banco ({0}) está vazio.'.format(path))
 	return password

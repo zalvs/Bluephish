@@ -18,7 +18,8 @@ Where to find each screen, in the **side menu**:
 | **Minha conta** (change your own password) | **SISTEMA** group |
 
 Contents: [1. Mailbox](#1-mailbox) · [2. AI and automatic analysis](#2-ai-and-automatic-analysis) ·
-[3. Destinations and analyzers](#3-destinations-and-analyzers) · [4. Case and whitelist](#4-case-and-whitelist)
+[3. Destinations and analyzers](#3-destinations-and-analyzers) · [4. Case and whitelist](#4-case-and-whitelist) ·
+[5. Purging delivered email](#5-purging-delivered-email)
 
 ## 1. Mailbox
 
@@ -201,3 +202,81 @@ any of four evasion variants (userinfo before the `@`, the domain as a suffix of
 the domain in the fragment, the domain in the query) would also match. **Testar** runs your
 pasted URLs through the real matcher and shows the normalized host next to each one, which
 is how `nf.empresa.com.br@evil.com` reveals itself as a visit to evil.com.
+
+## 5. Purging delivered email
+
+*New in 3.0.* Blocking an indicator stops the next message; the purge removes from each
+recipient's mailbox the copies that **were already delivered**. On a case opened in **E-mails
+analisados**, the **Expurgar no EOP** button searches Microsoft Defender for the delivered
+emails that carry the case's indicators and moves them to each mailbox's **Recoverable
+Items**. It is a reversible deletion (*soft delete*), undone from the Defender portal.
+
+### What the tenant needs
+
+- **Microsoft Defender for Office 365 Plan 2**, included in Microsoft 365 E5. Without it Graph
+  answers "Invalid subscription", and the screen says it is the licence.
+- An **app registration in Entra ID** with two Microsoft Graph **application permissions** and
+  **admin consent**:
+
+  | Permission | What for |
+  |---|---|
+  | `ThreatHunting.Read.All` | Find the copies through *advanced hunting* (`EmailEvents` and `EmailUrlInfo`) |
+  | `SecurityAnalyzedMessage.ReadWrite.All` | Move the copies to Recoverable Items |
+
+  It can be the same app as the Microsoft 365 mailbox (with the two extra permissions) or one
+  just for this. A separate app is safer: whoever steals the mailbox credential does not gain
+  the power to delete email across the whole tenant.
+
+The remediation uses a **beta** Microsoft Graph endpoint
+(`/beta/security/collaboration/analyzedEmails/remediate`). Microsoft may change it without
+notice; if the purge starts failing after it worked, the error message carries Graph's answer.
+
+### Turning it on
+
+1. In Entra ID, create the app (or use the mailbox one), add the two permissions above under
+   **API permissions → Microsoft Graph → Application permissions** and click **Grant admin
+   consent**. Create a client secret.
+2. In Bluephish, open **ADMINISTRAÇÃO → Integrações → Bloqueio**. Under **Expurgo de e-mails
+   entregues**, on the **Microsoft Defender for Office 365** card, click **Configurar**.
+3. Fill in **TENANT ID**, **CLIENT ID** and **CLIENT SECRET** and switch on **Habilitar
+   expurgo**.
+4. **Testar conexão** runs a one-day search and a read of the analyzed emails with what is on
+   the screen, and purges nothing. It tells you which of the two permissions is missing.
+5. Click **Salvar**. The secret goes into the vault and never comes back to the screen: an
+   empty field on save keeps the stored value.
+
+Only `admin` and `global_admin` see the button on the case, search, purge, and save or test
+this configuration. An access profile can take the action away from an admin, never give it
+to an analyst. Configuration, test, search and purge go to the audit trail, with the user.
+
+### Using it
+
+1. Open the case in **E-mails analisados** and click **Expurgar no EOP**.
+2. Tick the **indicators**: URLs, URL domains and the case's sender. Only the case's
+   observables are offered, and the server refuses anything else. A domain also covers its
+   subdomains.
+3. Pick the **search window**: 24 hours, 3, 7, 14 or 30 days, or a custom range. Defender
+   keeps 30 days of email events; an earlier start is refused with that reason, instead of
+   coming back empty as if nothing had been delivered.
+4. Click **Consultar**. The preview shows the real numbers: distinct emails, copies (one per
+   mailbox), senders, recipients and subjects. A sender Defender did not record shows as
+   **unknown**, counted apart, never as zero. Copies already out of the mailbox (quarantined,
+   blocked) and the monitored mailbox itself are left out.
+5. Check it and tick the **confirmation**. Click **Expurgar**.
+
+The purge applies **exactly** the previewed copies: nothing is searched again between the two
+steps. The preview lasts 15 minutes and only for whoever made it, on that case. Past 2,000
+copies the list is truncated (the screen shows "≥") and no purge is offered: narrow the
+indicators or the window. Copies go in batches of 100, and each batch becomes an entry in
+Defender's **Action Center**. The screen says "sent", not "purged", because Graph accepts the
+request and the removal runs later.
+
+> ⚠️ **Watch out for broad indicators.** The indicators come from an email the attacker
+> wrote. A phishing that mentions `microsoft.com`, your company's domain or a spoofed internal
+> sender turns those values into case indicators. Purging by them would delete legitimate
+> email. The screen flags those indicators, warns again in the preview and the confirmation,
+> and the audit trail records that the purge used them. Prefer the exact URL.
+
+One known limitation: the monitored mailbox is recognised by its configured address, and an
+alias of it is not. If reports arrive through an alias, check the recipient list in the
+preview before purging.

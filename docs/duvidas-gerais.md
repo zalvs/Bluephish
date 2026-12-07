@@ -103,7 +103,7 @@ Na raiz do repositório, faça um backup (seção abaixo) e então:
 
 ```bash
 git pull --ff-only
-./setup.sh
+./docker/setup.sh
 ```
 
 O `setup.sh` só cria o que falta (a chave mestra do cofre e a senha do banco, em
@@ -146,7 +146,7 @@ git update-index --skip-worktree $F    # 4. trava o arquivo de novo
    open(caminho, 'w', encoding='utf-8').write(json.dumps(juntar(novo, meu), indent='\t'))
    PYEOF
    ```
-6. Rode `./setup.sh` de novo. Na 2.0 os segredos da configuração passam para o cofre
+6. Rode `./docker/setup.sh` de novo. Na 2.0 os segredos da configuração passam para o cofre
    (`manage.py vault-seal` faz isso à mão).
 
 ## Como faço backup e restauro?
@@ -175,7 +175,7 @@ tar czf bluephish-segredos-$(date +%F).tar.gz docker/secrets
 ```
 
 **Restauro**, numa instalação nova (depois do `git clone`), na raiz do repositório: extraia os
-dois arquivos e rode `./setup.sh`. Ele não sobrescreve o que já existe, então só sobe a stack
+dois arquivos e rode `./docker/setup.sh`. Ele não sobrescreve o que já existe, então só sobe a stack
 com os dados restaurados. Guarde os backups fora da máquina: eles contêm credenciais.
 
 ## Onde ficam os dados e os logs?

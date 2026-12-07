@@ -321,6 +321,16 @@ class Aggregation(unittest.TestCase):
 		self.assertEqual(subjects[0]['label'], 'Acesso VPN')
 		self.assertEqual(subjects[0]['count'], 3)
 
+	def test_subjects_total_counts_every_subject_not_only_the_top_five(self):
+		# A tela mede cada barra contra este total: a fatia do assunto no período.
+		# Sete assuntos de um caso cada — a lista mostra cinco, o total diz sete
+		cases = [case(n, title = 'Assunto distinto {0}'.format(letter))
+			for n, letter in enumerate('ABCDEFG', start = 1)]
+		payload = ci.aggregate(cases, {}, '30d')
+		self.assertEqual(len(payload['topSubjects']), 5)
+		self.assertEqual(payload['subjectsTotal'], 7)
+		self.assertEqual(ci.aggregate([], {}, '30d')['subjectsTotal'], 0)
+
 	def test_every_verdict_bucket_is_present_even_at_zero(self):
 		verdicts = {entry['key']: entry['count'] for entry in self.aggregate()['verdicts']}
 		self.assertEqual(set(verdicts), {'Malicious', 'Suspicious', 'Safe', 'Other'})

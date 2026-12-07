@@ -226,6 +226,29 @@ class PeloServidor(test_security_policy.RotaSoDeGlobalAdmin):
 		chief = self.signed_in_with(models.ROLE_GLOBAL_ADMIN, ['config.sso'])
 		self.assertEqual(200, chief.get('/config/sso').status_code)
 
+	def test_nenhum_perfil_da_o_expurgo_a_um_analista(self):
+		# Expurgar tira e-mail da caixa de outras pessoas: é de admin ou acima,
+		# mesmo que um perfil marque a ação para um analista
+		analyst = self.signed_in_with(models.ROLE_ANALYST, ['done', 'action.purge', 'integr.bloqueio'])
+		# A aba Bloqueio no perfil mostra o card, mas ligar o expurgo do tenant e
+		# trocar a credencial é de quem expurga
+		for path in ('/api/cases/disk:x/purge/preview', '/api/cases/disk:x/purge',
+				'/api/eop-purge', '/api/eop-purge/test'):
+			self.assertEqual(403, analyst.post(path, json = {}, headers = AUTOMATIC).status_code, path)
+		self.assertEqual(200, analyst.get('/api/eop-purge').status_code)
+		self.assertEqual(403, analyst.get('/api/cases/disk:x/purge').status_code)
+		self.assertNotIn('action.purge', analyst.get('/api/auth/me').get_json()['pages'])
+		# Um perfil tira a ação de um admin
+		admin = self.signed_in_with(models.ROLE_ADMIN, ['done', 'action.block'])
+		self.assertEqual(403, admin.post('/api/cases/disk:x/purge', json = {}, headers = AUTOMATIC).status_code)
+
+	def test_admin_sem_perfil_alcanca_o_expurgo_e_ele_recusa_desligado(self):
+		admin = self.signed_in(models.ROLE_ADMIN)
+		response = admin.post('/api/cases/disk:x/purge/preview', json = {'iocs': []}, headers = AUTOMATIC)
+		# Passou da autorização; quem recusa é o expurgo, desligado por padrão
+		self.assertEqual(400, response.status_code)
+		self.assertIn('desabilitado', response.get_json()['error'])
+
 	def test_caixa_de_entrada_nao_desliga_a_leitura_da_caixa(self):
 		# Regressão: a tela Caixa de entrada abria o POST de /inbox-poll
 		client = self.signed_in(models.ROLE_ANALYST)

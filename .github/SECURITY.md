@@ -21,4 +21,4 @@ Só a `main` recebe correções.
 Cada push e PR passa por lint, testes, SAST (Bandit e Semgrep), varredura de segredos
 (gitleaks), SCA e IaC (Trivy), lint de Dockerfile (hadolint) e gera SBOM (Syft).
 Detalhes, limites conhecidos e o que é risco aceito estão em
-[`docs/devsecops.md`](docs/devsecops.md).
+[`docs/devsecops.md`](../docs/devsecops.md).

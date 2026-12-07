@@ -54,5 +54,16 @@
 - **Contas de SSO não têm senha nenhuma.** O hash guardado é de um valor aleatório que ninguém
   jamais viu, o login por senha as recusa de saída e o *Resetar senha* não é oferecido para
   elas: a revogação cabe ao provedor de identidade.
+- **O expurgo no EOP é a única ação que apaga algo nas caixas de outras pessoas**, então ele
+  só existe para `admin` e `global_admin`, e um perfil de acesso não o dá a um analista. A
+  remoção é reversível (Itens Recuperáveis), aplica só as cópias que a pessoa viu na prévia,
+  com confirmação explícita, e cada configuração, teste, consulta e expurgo fica na trilha de
+  auditoria. O aplicativo do Entra ID que ele usa pode apagar e-mail do tenant inteiro:
+  guarde a credencial dele como a de um administrador. Ele só fala com hosts fixos da
+  Microsoft (`login.microsoftonline.com`, `graph.microsoft.com`), sem seguir redirect.
+  Detalhes em [Configuração](configuracao.md#5-expurgo-de-e-mails-entregues).
+- O documento de *Como entregue* sai de uma rota própria (`/email-frame/<token>`) com uma CSP
+  só dele, dentro de um iframe `sandbox` sem scripts. A CSP do painel continua sem
+  `'unsafe-inline'`; o token responde só a quem o recebeu e vence em 2 horas.
 - Antes de abrir isto para uma rede mais ampla, leia a seção *Known constraints and traps* da
-  [arquitetura](../BLUEPHISH_ARCHITECTURE.md) (em inglês).
+  [arquitetura](BLUEPHISH_ARCHITECTURE.md) (em inglês).

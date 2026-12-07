@@ -86,7 +86,7 @@ Two things worth knowing before turning `debate` on:
   the case to a person and blocks autonomous escalation to Malicious. A reviewer that
   is unreachable counts as "did not look", never as "approved".
 
-Full rationale in [`BLUEPHISH_ARCHITECTURE.md` §8.5](../../BLUEPHISH_ARCHITECTURE.md).
+Full rationale in [`BLUEPHISH_ARCHITECTURE.md` §8.5](../BLUEPHISH_ARCHITECTURE.md).
 
 ## Fail-open behavior
 
@@ -104,7 +104,7 @@ canary, a warning is logged and the link/attachment analysis continues normally.
   system prompt. A leaked canary means the injection worked, so the assessment is discarded
   and the analysis continues on the analyzers alone. The response is schema-validated
   (`risk_level` whitelist, justification truncated to 500 chars, closed tactics vocabulary).
-  Full rationale in [`BLUEPHISH_ARCHITECTURE.md` §8.3](../../BLUEPHISH_ARCHITECTURE.md).
+  Full rationale in [`BLUEPHISH_ARCHITECTURE.md` §8.3](../BLUEPHISH_ARCHITECTURE.md).
 - An email that carries injection markers cannot be closed as *Safe*: the verdict floor
   raises it to **Suspicious** so a human reads it. It stops there — never *Malicious* — and
   it applies even when the LLM is disabled, because the payload is a fact about the email

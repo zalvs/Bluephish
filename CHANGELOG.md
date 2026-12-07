@@ -4,6 +4,134 @@ Todas as mudanças relevantes do Bluephish ficam aqui. O formato segue o
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e as versões seguem o
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [3.0.0] - 2026-12-07
+
+A 3.0 traz o **expurgo de e-mails entregues** pelo Microsoft Defender for Office 365, a
+visualização de anexos e uma interface responsiva, e reorganiza a raiz do repositório em
+quatro pastas. Os dados, a configuração e o banco não mudam: vindo da 2.x, a atualização é um
+`git pull` e o instalador no lugar novo. Siga [Atualizando da 2.x](#atualizando-da-2x).
+
+### Mudanças incompatíveis
+
+- **O instalador saiu da raiz: `./setup.sh` agora é `./docker/setup.sh`.** Ele roda de
+  qualquer pasta, e os caminhos dele continuam relativos à raiz do repositório, então
+  `docker/.env` e `docker/secrets/` ficam onde estavam. Um script ou cron que chamava
+  `./setup.sh` precisa do caminho novo.
+- **A raiz tem quatro pastas: `app/`, `docker/`, `docs/` e `tools/`.** Na raiz ficam só o
+  README, o CHANGELOG, a LICENSE, o VERSION e o que alguma ferramenta só lê dali.
+  - `BLUEPHISH_ARCHITECTURE.md`, `ROADMAP.md` e `diagrams.md` foram para `docs/`.
+  - `SECURITY.md` foi para `.github/SECURITY.md`.
+  - `CLAUDE.md` foi para `.claude/CLAUDE.md`; o `AGENTS.md` continua na raiz, apontando para ele.
+- **As configurações das ferramentas do CI foram para `tools/`:**
+  - `.semgrep/` → `tools/semgrep/`;
+  - `.trivyignore.yaml` → `tools/trivyignore.yaml`;
+  - `.gitleaksignore` → `tools/gitleaksignore` (o job do gitleaks passa `--gitleaks-ignore-path`);
+  - `.hadolint.yaml` → `tools/hadolint.yaml`;
+  - o teste de carga `loadtest/` → `tools/loadtest/`.
+
+  Um fork com CI próprio que lia os caminhos antigos precisa atualizá-los.
+
+### Adicionado
+
+- **Expurgo no EOP.** Num caso analisado, o botão **Expurgar no EOP** procura no Defender os
+  e-mails **entregues** com os indicadores escolhidos e os move para os Itens Recuperáveis de
+  cada caixa. A exclusão é reversível (*soft delete*) e se desfaz pelo portal do Defender.
+  - **Indicadores:** URL, domínio de URL e remetente, só os observáveis do caso; o servidor
+    recusa qualquer outro.
+  - **Período:** de 1 a 30 dias, ou personalizado. Um início anterior aos 30 dias que o
+    *advanced hunting* guarda é recusado com esse motivo, em vez de voltar vazio.
+  - **Prévia com os números reais:** e-mails, cópias, remetentes, destinatários e assuntos.
+    Um remetente não registrado é contado como **desconhecido**, nunca como zero. Cópias já
+    fora da caixa e a caixa monitorada ficam de fora. Acima de 2.000 cópias a lista vem
+    truncada e o expurgo não é oferecido.
+  - **Confirmação explícita:** o expurgo aplica exatamente as cópias da prévia, por um token
+    de uso único preso ao usuário e ao caso, válido por 15 minutos. As cópias vão em lotes de
+    100, e cada lote traz o link da Central de ações do Defender.
+  - **Indicador de uso amplo:** o domínio da própria organização, os de provedores grandes e
+    um remetente interno são marcados na tela, na prévia, na confirmação e na auditoria.
+  - **Permissões:** só `admin` ou acima consulta, expurga e configura (`action.purge`, que um
+    perfil de acesso não dá a um analista). Configuração, teste, consulta e expurgo vão para a
+    trilha de auditoria, e o segredo nunca volta ao navegador.
+  - **Requisitos:** Defender for Office 365 Plano 2 (ou Microsoft 365 E5) e um aplicativo no
+    Entra ID com as permissões de aplicativo `ThreatHunting.Read.All` e
+    `SecurityAnalyzedMessage.ReadWrite.All`, com consentimento do administrador. A remediação
+    usa um endpoint **beta** do Microsoft Graph.
+  - **Onde configurar:** **Integrações → Bloqueio**. Passo a passo em
+    [Configuração](docs/configuracao.md#5-expurgo-de-e-mails-entregues).
+- **Visualização de anexos**, ao lado do hash, decidida pelo tipo lido dos bytes, nunca pelo
+  nome:
+  - imagem, até 6 MB e nunca SVG;
+  - HTML, pelo mesmo sanitizador do corpo e no mesmo iframe sandbox. Os campos de formulário
+    viram texto inerte, e o destino do formulário aparece também fora do frame;
+  - texto.
+
+  Executável, PDF, arquivo compactado e Office continuam só com o hash. O teto é de 12 MB por
+  e-mail, e um anexo não exibido diz por quê.
+- **Interface responsiva.** Os degraus do layout são medidos em `rem` (*container queries*),
+  então zoom, a fonte do navegador e o controle **aA** quebram o layout do mesmo jeito. Abaixo
+  de cerca de 860 px o menu vira gaveta.
+- Rotas novas:
+  - `GET`/`POST /api/eop-purge` e `POST /api/eop-purge/test`;
+  - `GET /api/cases/<ref>/purge`, `POST /api/cases/<ref>/purge/preview` e
+    `POST /api/cases/<ref>/purge`;
+  - `GET /email-frame/<token>`.
+
+### Alterado
+
+- Na **Visão Tática**, os assuntos predominantes ficam na coluna da esquerda, embaixo dos
+  remetentes. A barra de cada assunto passa a ser a fatia dele no total (`/api/insights` ganha
+  `subjectsTotal`), e o mesmo vale para a Visão Executiva.
+- As notas longas de Configurações, Auditoria, Segurança e Certificados ficaram cerca de 30%
+  menores, sem perder fato que mude o que o admin faz.
+- **Reclassificar um Seguro como Malicioso** (o falso negativo) passa a ser possível. O
+  motivo é obrigatório e auditado, e nada é enviado nem ensinado.
+- O rótulo de versão na interface diz BluePhish 3.0.
+
+### Corrigido
+
+- **A visão *Como entregue* voltou a ter estilo.** O iframe usava `srcdoc`, que herda a CSP do
+  painel, e desde que `style-src` perdeu `'unsafe-inline'` (2.0) o e-mail aparecia sem cor nem
+  layout. O documento agora sai de `/email-frame/<token>`, com CSP própria (sandbox, sem
+  script, `img-src data:`). A CSP do painel não muda. O token só responde a quem o recebeu e
+  vence em 2 horas.
+- **Uma imagem anexada pelo Gmail não aparecia em lugar nenhum.** O Gmail põe `Content-ID` em
+  todo anexo, e ela era tomada por imagem embutida. Agora só é parte do layout a imagem que a
+  marcação referencia; as outras vão para a lista de anexos, com hash e visualização. Os
+  e-mails já guardados são remontados.
+- Os controles de uma página HTML anexada aparecem um por linha e entre colchetes, legíveis
+  mesmo sem CSS.
+- O cartão "Analisando o e-mail UID N" acompanha a análise a que pertence, em vez de ficar
+  sobre outro e-mail aberto.
+- Links da documentação quebrados pela reorganização.
+
+### Atualizando da 2.x
+
+Faça na raiz do repositório, na máquina que roda o Bluephish.
+
+1. **Backup** de `docker/vol/` e, separado, de `docker/secrets/`
+   ([como](docs/duvidas-gerais.md#como-faço-backup-e-restauro)).
+2. **Atualize o código:**
+   ```bash
+   git pull --ff-only
+   ```
+   O `configuration.json` não muda nesta versão, então o `pull` não esbarra nele.
+3. **Rode o instalador, no caminho novo:**
+   ```bash
+   ./docker/setup.sh
+   ```
+   Ele não sobrescreve nada e reconstrói as imagens. Um `docker compose restart` sozinho sobe
+   a imagem **antiga**.
+4. **Confira:** `cd docker && docker compose ps` deve mostrar `vhost`, `frontend`, `bluephish`
+   e `db` em Up. A interface diz *BluePhish 3.0* no topo do menu.
+5. **Opcional:** para usar o expurgo, siga
+   [Configuração](docs/configuracao.md#5-expurgo-de-e-mails-entregues).
+
+Para voltar à 2.x: `git checkout` do commit anterior e `./setup.sh` (na 2.x o instalador ficava
+na raiz). O banco e a configuração não mudaram, então nada precisa ser restaurado.
+
+**Vindo da 1.x:** siga [Atualizando da 1.x](#atualizando-da-1x), trocando `./setup.sh` por
+`./docker/setup.sh` no passo 4.
+
 ## [2.0.0] - 2026-11-27
 
 A 2.0 troca a base inteira da instalação: Python 3.14, PostgreSQL e uma stack de quatro
@@ -84,7 +212,7 @@ siga [Atualizando da 1.x](#atualizando-da-1x) abaixo.
 ### Removido
 
 - O `docker-compose.integrations.yml` e o `docker/thehive/application.conf` (veja acima).
-- Os diagramas estáticos em `docs/diagramas/`: o [`diagrams.md`](diagrams.md) volta a trazer o
+- Os diagramas estáticos em `docs/diagramas/`: o [`diagrams.md`](docs/diagrams.md) volta a trazer o
   Mermaid embutido, que o GitHub desenha. Os diagramas de deployment e do modelo de dados ainda
   mostram a stack 1.x (um contêiner, SQLite) e serão redesenhados; para a stack da 2.0 vale o
   [`docker/README.md`](docker/README.md).
@@ -145,5 +273,6 @@ backup do passo 1 e suba como antes. O `thephish.db` original não é alterado p
 Primeira versão pública: um contêiner, SQLite, Python 3.8, documentação em português com
 versão em inglês.
 
+[3.0.0]: https://github.com/zalvs/Bluephish/releases/tag/v3.0.0
 [2.0.0]: https://github.com/zalvs/Bluephish/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/zalvs/Bluephish/releases/tag/v1.0.0

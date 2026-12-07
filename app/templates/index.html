@@ -63,7 +63,7 @@
 			<img src="{{ url_for('static', filename='assets/img/bluephish-logo.png', v=asset_version) }}" alt="bluephish">
 			<div class="grow col u-gap-1">
 				<span class="brand-name">BluePhish</span>
-				<span class="brand-sub mono">SOC · BluePhish 2.0</span>
+				<span class="brand-sub mono">SOC · BluePhish 3.0</span>
 			</div>
 			<button class="icon-btn ghost u-w-26 u-h-26 u-flex-0-0-26" type="button" title="Fechar menu" data-click="toggle_sidebar">
 				<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4L5.5 8l4 4"></path><path d="M12.5 3v10"></path></svg>
@@ -914,6 +914,9 @@
 				<!-- Secundário, não primário: um botão azul cheio no topo da fileira
 				     seria a ação mais destacada da tela sem fazer nada -->
 				<button class="btn secondary" type="button" id="caseBlockBtn" data-click="open_case_block">Bloquear indicadores</button>
+				<!-- Escondido até o perfil dizer que esta conta expurga (action.purge, admin
+				     ou acima): tira e-mail da caixa de outras pessoas -->
+				<button class="btn secondary hidden" type="button" id="casePurgeBtn" data-click="open_case_purge">Expurgar no EOP</button>
 				<button class="btn secondary" type="button" data-click="open_case_whitelist">Adicionar à whitelist</button>
 				<button class="btn secondary" type="button" data-click="export_iocs">Exportar IOCs</button>
 			</div>
@@ -1133,7 +1136,9 @@
 			</div>
 
 			<div class="phish-dash">
-				<!-- Esquerda: quem está mandando -->
+				<!-- Esquerda: quem está mandando, e com que assunto. Os assuntos moravam
+				     no centro, embaixo de IOCs e ações: a coluna do meio ficava com três
+				     cartões e o dobro da altura, e esta com um só e meia tela vazia -->
 				<div class="phish-stack">
 					<div class="card">
 						<div class="col u-gap-2">
@@ -1144,6 +1149,30 @@
 						<p class="card-note" id="phishSendersNote"></p>
 					</div>
 
+					<!-- Duas fontes, separadas de propósito: o que já foi analisado no
+					     período (relido a cada 30 s) e o que está na fila da caixa agora,
+					     sem veredito (push do socket). Somá-las faria um e-mail que ninguém
+					     julgou contar como assunto de phishing. -->
+					<div class="card">
+						<div class="title-line">
+							<span class="card-title">Assuntos predominantes</span>
+							{% call info() %}<strong>Analisados no período</strong> vem dos casos já registrados na janela escolhida e é relido a cada 30 segundos enquanto esta tela está aberta. <strong>Na caixa agora</strong> são os e-mails que ainda aguardam análise: não têm veredito e não entram na contagem de cima. A barra é a fatia de cada assunto no total, não a comparação com o primeiro. Prefixos como Re:/Fwd: e números de protocolo ou fatura são ignorados, para agrupar a mesma campanha.{% endcall %}
+							<span class="grow"></span>
+							<span class="live-stamp" id="phishSubjectsStamp"></span>
+						</div>
+						<div class="subject-group">
+							<span class="field-label">ANALISADOS NO PERÍODO</span>
+							<div class="col u-gap-10" id="phishSubjects"></div>
+						</div>
+						<div class="sep"></div>
+						<div class="subject-group">
+							<div class="subject-group-head">
+								<span class="field-label grow">NA CAIXA AGORA · SEM VEREDITO</span>
+								<span class="card-code" id="phishInboxSubjectsCount"></span>
+							</div>
+							<div class="col u-gap-10" id="phishInboxSubjects"></div>
+						</div>
+					</div>
 				</div>
 
 				<!-- Centro: o que fazer com o que chegou -->
@@ -1168,31 +1197,6 @@
 					<div class="card">
 						<span class="card-title">Ações recomendadas</span>
 						<div class="col u-gap-14" id="phishActions"></div>
-					</div>
-
-					<!-- Duas fontes, separadas de propósito: o que já foi analisado no
-					     período (relido a cada 30 s) e o que está na fila da caixa agora,
-					     sem veredito (push do socket). Somá-las faria um e-mail que ninguém
-					     julgou contar como assunto de phishing. -->
-					<div class="card">
-						<div class="title-line">
-							<span class="card-title">Assuntos predominantes</span>
-							{% call info() %}<strong>Analisados no período</strong> vem dos casos já registrados na janela escolhida e é relido a cada 30 segundos enquanto esta tela está aberta. <strong>Na caixa agora</strong> são os e-mails que ainda aguardam análise: não têm veredito e não entram na contagem de cima. Prefixos como Re:/Fwd: e números de protocolo ou fatura são ignorados, para agrupar a mesma campanha.{% endcall %}
-							<span class="grow"></span>
-							<span class="live-stamp" id="phishSubjectsStamp"></span>
-						</div>
-						<div class="subject-group">
-							<span class="field-label">ANALISADOS NO PERÍODO</span>
-							<div class="col u-gap-10" id="phishSubjects"></div>
-						</div>
-						<div class="sep"></div>
-						<div class="subject-group">
-							<div class="subject-group-head">
-								<span class="field-label grow">NA CAIXA AGORA · SEM VEREDITO</span>
-								<span class="card-code" id="phishInboxSubjectsCount"></span>
-							</div>
-							<div class="col u-gap-10" id="phishInboxSubjects"></div>
-						</div>
 					</div>
 				</div>
 
@@ -1454,6 +1458,14 @@
 				</div>
 			</div>
 			<div class="grid-cards" id="responderCards"></div>
+
+			<!-- Expurgo: não é um destino de bloqueio — não barra a próxima
+			     mensagem, tira das caixas as que já chegaram. Fica nesta aba porque
+			     a credencial é do mesmo tenant e quem configura um configura o outro -->
+			<div class="col u-gap-8 u-mt-12" id="purgeSection">
+				<span class="field-label">EXPURGO DE E-MAILS ENTREGUES</span>
+				<div class="grid-cards" id="purgeCards"></div>
+			</div>
 		</div>
 
 		<!-- PRIORIZAÇÃO -->
@@ -1521,7 +1533,7 @@
 							<span class="card-code">RFC 2369 · 8058 · 3098</span>
 						</div>
 					</div>
-					<p class="card-note">Uma mensagem com gramática de lista nos cabeçalhos — <code>List-Unsubscribe</code>, <code>List-Unsubscribe-Post</code>, <code>Precedence: bulk</code>, <code>X-Advertisement</code> — <strong>e</strong> com o domínio remetente autenticado é rotulada como <strong>spam</strong> em vez de ocupar a fila. As duas condições andam juntas: o cabeçalho de lista foi escrito por quem enviou; a autenticação, pelo servidor que recebeu.</p>
+					<p class="card-note">Cabeçalho de lista (<code>List-Unsubscribe</code>, <code>List-Unsubscribe-Post</code>, <code>Precedence: bulk</code>, <code>X-Advertisement</code>) <strong>e</strong> domínio remetente autenticado: a mensagem vira <strong>spam</strong> e sai da fila. Precisa das duas, porque o cabeçalho quem escreve é o remetente e a autenticação, o servidor que recebeu.</p>
 					<div class="row u-gap-9">
 						<span class="field-label grow">ROTULAR COMO SPAM</span>
 						<div class="toggle" id="scoringSpamTriage" data-click="toggle_switch"><span class="knob"></span></div>
@@ -1829,7 +1841,7 @@
 						</label>
 					</div>
 					<p class="card-note" id="llmPipelineNote"></p>
-					<p class="card-note"><strong>Consenso não é defesa contra prompt injection.</strong> Dois modelos lendo o mesmo e-mail hostil leem a mesma injeção; se ela funciona, funciona nos dois. O que o debate entrega é sinal de divergência — uma injeção feita para um modelo costuma não funcionar em outro, e discordância manda o caso para uma pessoa. Modelos <em>diferentes</em> nos dois analistas é o que torna esse sinal real.</p>
+					<p class="card-note"><strong>Consenso não é defesa contra prompt injection.</strong> Os dois modelos leem a mesma injeção. O ganho do debate é a divergência: injeção feita para um modelo costuma falhar no outro, e discordância manda o caso para uma pessoa. Por isso, use modelos <em>diferentes</em> nos dois analistas.</p>
 				</div>
 
 				<div class="card">
@@ -1963,7 +1975,7 @@
 							<option value="raw">Analisar o e-mail bruto (as próprias mensagens da caixa)</option>
 						</select></span>
 					</label>
-					<p class="card-note"><strong>.eml anexado</strong> é o comportamento original: os usuários encaminham o e-mail suspeito como anexo para esta caixa. <strong>E-mail bruto</strong> converte cada mensagem da caixa em .eml em tempo de execução — a mensagem original no servidor nunca é modificada ou apagada, só marcada como lida. No modo bruto as notificações de veredito vão para a caixa monitorada, nunca para o remetente do e-mail analisado.</p>
+					<p class="card-note"><strong>.eml anexado</strong>: o usuário encaminha o suspeito como anexo para esta caixa. <strong>E-mail bruto</strong>: cada mensagem da caixa vira .eml na hora; a original não é alterada nem apagada, só marcada como lida. No modo bruto, a notificação de veredito vai para a caixa monitorada, nunca para o remetente analisado.</p>
 
 					<div class="card-foot">
 						<span class="status grow" id="emailSyncStatus"></span>
@@ -2302,7 +2314,7 @@
 						</div>
 						<div class="toggle" id="deptEnabled" data-click="toggle_switch"><span class="knob"></span></div>
 					</div>
-					<p class="card-note">A única coisa que a análise sabe sobre quem denunciou é o endereço de e-mail. O <strong>Entra ID</strong> é consultado para descobrir a que área essa pessoa pertence, e é isso que alimenta <strong>Departamentos mais visados</strong> na Visão Executiva. O diretório é a resposta da própria organização — uma lista digitada aqui ficaria errada no dia em que alguém mudasse de time. Vale a partir das próximas análises: casos já encerrados não são reprocessados.</p>
+					<p class="card-note">De quem denunciou, a análise só sabe o e-mail. O <strong>Entra ID</strong> diz a área da pessoa, e isso alimenta <strong>Departamentos mais visados</strong> na Visão Executiva. Vale para as próximas análises; casos encerrados não são reprocessados.</p>
 					<div class="callout neutral u-mt-2">
 						<div class="glyph">
 							<svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"></circle><path d="M8 7.4v3.8M8 4.8v.4"></path></svg>
@@ -2393,7 +2405,7 @@
 						</div>
 						<div class="toggle" id="ssoEnabled" data-click="toggle_switch"><span class="knob"></span></div>
 					</div>
-					<p class="card-note">Entrada pelo provedor de identidade da organização, por <strong>OpenID Connect</strong> com <em>authorization code + PKCE</em> — que é o fluxo que a Microsoft recomenda para aplicação web que assina usuário, e o que a MFA e as políticas de acesso condicional do tenant já cobrem. Ligado, o botão <strong>Entrar com SSO corporativo</strong> aparece na tela de login. Desligado, ele nem chega ao HTML.</p>
+					<p class="card-note">Login pelo provedor de identidade da organização, via <strong>OpenID Connect</strong> com <em>authorization code + PKCE</em> (fluxo recomendado pela Microsoft), então a MFA e o acesso condicional do tenant valem aqui. Ligado, o botão <strong>Entrar com SSO corporativo</strong> aparece no login; desligado, nem chega ao HTML.</p>
 					<span class="status" id="ssoStatus"></span>
 				</div>
 
@@ -2423,7 +2435,7 @@
 				<div class="card">
 					<div class="col u-gap-4">
 						<span class="card-title">Quem entra, e com qual cargo</span>
-						<p class="card-note">O cargo vem do <strong>grupo no Entra ID</strong>, não de uma lista mantida aqui: uma pessoa que muda de time muda de acesso sem ninguém precisar lembrar. Uma entrada por linha — o <em>object id</em> do grupo de segurança, ou o nome de uma <em>App Role</em> do registro de aplicativo. Quem não casa com nenhuma linha <strong>não entra</strong>; e quem casa com mais de um cargo entra pelo mais alto.</p>
+						<p class="card-note">O cargo vem do <strong>grupo no Entra ID</strong>: mudou de time, muda de acesso. Uma entrada por linha: o <em>object id</em> do grupo de segurança ou o nome de uma <em>App Role</em> do registro de aplicativo. Quem não casa com nenhuma linha <strong>não entra</strong>; quem casa com vários cargos entra pelo mais alto.</p>
 					</div>
 					<div class="callout neutral u-mt-2">
 						<div class="glyph">
@@ -2462,7 +2474,7 @@
 						<span class="card-title">Trilha de auditoria</span>
 						<span class="card-code">GET / POST /audit-log-config</span>
 					</div>
-					<p class="card-note">Cada login, falha, alteração de configuração e bloqueio vira uma linha na trilha. Aqui se decide onde ela fica, por quanto tempo e quanto espaço pode ocupar. A trilha abre um arquivo por dia; depois de cada virada sai o que passou do prazo e, se ainda passar do teto, o mais antigo. <strong>O teto vence o prazo</strong> — é o que impede a trilha de encher o disco — e quando isso acontece esta tela avisa. Toda mudança aqui entra na própria trilha, com o antes e o depois.</p>
+					<p class="card-note">Cada login, falha, mudança de configuração e bloqueio vira uma linha na trilha, um arquivo por dia. Na virada sai o que passou do prazo e, se ainda passar do teto, o mais antigo. <strong>O teto vence o prazo</strong>, e esta tela avisa quando isso acontece.</p>
 					<div class="audit-usage" id="auditLogUsage" aria-live="polite"></div>
 				</div>
 
@@ -2496,7 +2508,7 @@
 						</div>
 						<div class="toggle" id="auditSyslogEnabled" data-click="toggle_switch" aria-labelledby="auditSyslogTitle"><span class="knob"></span></div>
 					</div>
-					<p class="card-note">É onde a retenção de verdade costuma morar: uma cópia fora deste servidor não some se alguém apagar a trilha aqui. O endereço passa pela mesma trava dos outros destinos — rede interna permitida, serviço de metadados da nuvem nunca — e é resolvido ao salvar: o envio vai sempre para o IP que foi conferido.</p>
+					<p class="card-note">Uma cópia fora deste servidor não some se alguém apagar a trilha aqui. O endereço passa pela mesma trava dos outros destinos (rede interna sim, metadados da nuvem nunca) e o envio fica preso ao IP conferido ao salvar.</p>
 					<div class="grid-auto">
 						<label class="field">
 							<span class="field-label">SERVIDOR</span>
@@ -2531,7 +2543,7 @@
 						<span class="card-title">Sessão e auto logoff</span>
 						<span class="card-code">GET / POST /security-config</span>
 					</div>
-					<p class="card-note">A sessão cai sozinha quando ninguém mexe no painel por um tempo, e cai de qualquer jeito depois de uma duração máxima. A inatividade é uma só para todas as abas: conta gesto de uma pessoa (clique, tecla, rolagem), não a atualização automática das telas. Antes de cair, o painel avisa e oferece continuar conectado. A mudança vale na próxima requisição de toda sessão aberta e entra na trilha de auditoria, com o antes e o depois.</p>
+					<p class="card-note">A sessão cai após um tempo sem uso e, de qualquer jeito, na duração máxima. Uso é gesto de uma pessoa (clique, tecla, rolagem) em qualquer aba, não a atualização automática. O painel avisa antes e oferece continuar. Mudanças valem na próxima requisição de toda sessão aberta.</p>
 					<div class="grid-auto">
 						<label class="field">
 							<span class="field-label">INATIVIDADE (MINUTOS)</span>
@@ -2563,7 +2575,7 @@
 						<span class="card-title">Proteção contra abuso</span>
 						<span class="card-code">POST /security-config/protection</span>
 					</div>
-					<p class="card-note">Um teto de requisições por minuto para cada IP, somando todas as rotas, e o banimento temporário do IP que erra demais — senha, código do segundo fator ou senha atual na troca de senha, além de cada minuto acima do teto. Os limites próprios do login (5 por minuto) e o bloqueio da conta continuam valendo para todos. Um IP da lista de liberados não é limitado nem banido.</p>
+					<p class="card-note">Teto de requisições por minuto por IP, somando todas as rotas, e banimento temporário de quem erra demais: senha, código do segundo fator, senha atual na troca ou minuto acima do teto. O limite do login (5 por minuto) e o bloqueio de conta valem sempre. IP liberado não é limitado nem banido.</p>
 					<div class="callout warn hidden" id="securityNotCountable" role="status"><span class="callout-title" id="securityNotCountableText"></span></div>
 					<div class="row u-gap-10">
 						<div class="grow col u-gap-2">
@@ -2625,7 +2637,7 @@
 						</div>
 						<div class="toggle" id="captchaEnabled" data-click="toggle_switch" aria-labelledby="captchaTitle"><span class="knob"></span></div>
 					</div>
-					<p class="card-note">reCAPTCHA v3 do Google: não mostra desafio, dá uma nota de 0 a 1 a cada tentativa de login por senha, e o servidor recusa abaixo da nota mínima. O SSO e o segundo fator não passam por ele. Se o Google estiver fora do ar, ou recusar a chave secreta, o login segue e o caso vai para a trilha — o captcha não tranca ninguém fora. Saída de emergência: <code>manage.py captcha-off</code> ou <code>BLUEPHISH_CAPTCHA_DISABLED=1</code>. IPs da lista de liberados não passam pelo captcha.</p>
+					<p class="card-note">reCAPTCHA v3 do Google: sem desafio, dá uma nota de 0 a 1 a cada login por senha e o servidor recusa abaixo da mínima. SSO, segundo fator e IPs liberados não passam por ele. Se o Google falhar ou recusar a chave, o login segue e vai para a trilha. Saída de emergência: <code>manage.py captcha-off</code> ou <code>BLUEPHISH_CAPTCHA_DISABLED=1</code>.</p>
 					<div class="callout warn hidden" id="captchaEnvOff" role="status"><span class="callout-title">BLUEPHISH_CAPTCHA_DISABLED está ligado no servidor: o captcha não é cobrado, seja qual for a configuração abaixo.</span></div>
 					<div class="grid-auto">
 						<label class="field">
@@ -2655,7 +2667,7 @@
 						<span class="card-title">Cofre de segredos</span>
 						<span class="card-code">AES-256-GCM · chave mestra fora do volume de dados</span>
 					</div>
-					<p class="card-note">As senhas, chaves de API e tokens das integrações não ficam no configuration.json: ficam cifradas no banco, cada uma com o seu salt, e o arquivo guarda só uma referência. A chave mestra é um arquivo montado à parte (docker/secrets/master.key no host), que não vai junto num backup do volume de dados — guarde uma cópia dela em outro lugar, porque sem ela os segredos não abrem.</p>
+					<p class="card-note">Senhas, chaves de API e tokens das integrações ficam cifrados no banco, cada um com seu salt; o configuration.json guarda só uma referência. A chave mestra (docker/secrets/master.key no host) fica fora do backup do volume: guarde uma cópia à parte, porque sem ela os segredos não abrem.</p>
 					<div class="callout warn hidden" id="vaultWarning" role="status"><span class="callout-title" id="vaultWarningText"></span></div>
 					<div class="row u-gap-8 u-wrap" id="vaultFacts"></div>
 				</div>
@@ -2677,7 +2689,7 @@
 						<span class="card-title">Certificados da instalação</span>
 						<span class="card-code">GET /cert-config</span>
 					</div>
-					<p class="card-note">Dois certificados, de propósito diferentes. O do vhost é o que o navegador vê. O interno protege a conversa entre o frontend e a API, e é emitido por uma CA que só existe nesta instalação: o frontend só aceita a API que essa CA assinou. O vhost e o frontend recarregam sozinhos quando o arquivo muda (em até 30 s); a API lê o certificado interno ao subir, então trocar o interno vale depois de reiniciar o contêiner da API.</p>
+					<p class="card-note">O certificado do vhost é o que o navegador vê; o interno protege a conversa entre frontend e API e vem de uma CA só desta instalação. Vhost e frontend recarregam sozinhos quando o arquivo muda (até 30 s); trocar o interno exige reiniciar o contêiner da API.</p>
 					<div class="col u-gap-10" id="certRows"></div>
 				</div>
 
@@ -2732,7 +2744,7 @@
 						<span class="card-title">Let's Encrypt</span>
 						<span class="card-code">POST /cert-config/letsencrypt</span>
 					</div>
-					<p class="card-note">Emite pelo desafio HTTP-01: a Let's Encrypt precisa alcançar este servidor pela porta 80, da internet, em cada nome pedido. Uma instalação só interna não consegue — use o PEM ou o PFX da CA da empresa. Comece pelo ambiente de teste (staging): a produção limita as emissões por semana, e uma configuração errada repetida queima o limite. Com a renovação automática, o certificado é renovado quando faltam 30 dias.</p>
+					<p class="card-note">Desafio HTTP-01: a Let's Encrypt precisa alcançar este servidor na porta 80, pela internet, em cada nome pedido. Instalação só interna: use o PEM ou o PFX da CA da empresa. Comece pelo staging, porque a produção limita emissões por semana. Com renovação automática, renova quando faltam 30 dias.</p>
 					<div class="grid-auto">
 						<label class="field"><span class="field-label">NOMES (SEPARADOS POR VÍRGULA)</span><input class="input mono" id="certLeDomains" type="text" placeholder="bluephish.acme.net" spellcheck="false"></label>
 						<label class="field"><span class="field-label">E-MAIL DE CONTATO</span><input class="input" id="certLeEmail" type="email" placeholder="soc@acme.net"></label>
@@ -3487,6 +3499,99 @@
 		<span class="status grow" id="blockStatus"></span>
 		<button class="btn secondary" type="button" data-click="close_modal">Fechar</button>
 		<button class="btn danger" type="button" id="blockSaveBtn" data-click="submit_block">Bloquear</button>
+	</div>
+</div>
+
+<!-- Configuração do expurgo. Mesma forma do modal de destino de bloqueio,
+     com os campos fixos: há um só provedor, o Defender for Office 365. -->
+<div class="modal hidden u-w-540" id="purgeConfigModal">
+	<div class="modal-head">
+		<div class="grow col u-gap-3">
+			<h2 class="modal-title">Expurgo de e-mails entregues</h2>
+			<span class="modal-sub">Microsoft Defender for Office 365 · Microsoft Graph</span>
+		</div>
+		<button class="modal-close" type="button" data-click="close_modal">×</button>
+	</div>
+
+	<p class="card-note">Procura, pela busca avançada do Defender, os e-mails entregues que contêm os indicadores de um caso e os move para os Itens Recuperáveis de cada caixa (exclusão reversível). Precisa do <strong>Defender for Office 365 Plano 2</strong> (incluído no Microsoft 365 E5) e de um aplicativo no Entra ID com duas permissões de aplicativo do Microsoft Graph, com consentimento do administrador.</p>
+
+	<div class="col u-gap-12" id="purgeConfigFields"></div>
+
+	<div class="sep"></div>
+
+	<div class="col u-gap-8">
+		<span class="field-label">TESTAR A CONEXÃO</span>
+		<p class="card-note">Não expurga nada: faz uma busca de um dia e uma leitura dos e-mails analisados, com o que está nesta tela — dá para conferir a credencial antes de salvar.</p>
+		<div class="row u-gap-6">
+			<span class="status grow" id="purgeTestDetail"></span>
+			<button class="btn secondary sm" type="button" id="purgeTestBtn" data-click="test_purge_config">Testar conexão</button>
+		</div>
+	</div>
+
+	<div class="modal-foot">
+		<span class="status grow" id="purgeConfigStatus"></span>
+		<button class="btn secondary" type="button" data-click="close_modal">Cancelar</button>
+		<button class="btn" type="button" id="purgeConfigSaveBtn" data-click="save_purge_config">Salvar</button>
+	</div>
+</div>
+
+<!-- Expurgar no EOP. Três passos na mesma janela, nesta ordem: escolher os
+     indicadores e o período, ver a prévia com os números do Defender, confirmar.
+     O botão de expurgo só aparece depois da prévia e da marcação de confirmação,
+     e o servidor confere as duas de novo: o expurgo remedia exatamente as cópias
+     daquela prévia, pelo token que ela devolveu. -->
+<div class="modal hidden u-w-560" id="purgeModal">
+	<div class="modal-head">
+		<div class="grow col u-gap-3">
+			<h2 class="modal-title">Expurgar no EOP</h2>
+			<span class="modal-sub" id="purgeSub"></span>
+		</div>
+		<button class="modal-close" type="button" data-click="close_modal">×</button>
+	</div>
+
+	<p class="card-note">Procura no Microsoft Defender os e-mails <strong>entregues</strong> com os indicadores marcados e os move para os Itens Recuperáveis de cada caixa — exclusão reversível, desfeita pelo portal do Defender. A caixa monitorada fica de fora. Cada consulta e cada expurgo entram no log de auditoria com o seu usuário.</p>
+
+	<div class="col u-gap-8">
+		<div class="row u-gap-8">
+			<span class="field-label grow">INDICADORES</span>
+			<span class="mono u-fs-fs-micro u-c-t4" id="purgeCount"></span>
+		</div>
+		<div class="col u-gap-7 u-maxh-260 u-ovy-auto" id="purgeIocRows"></div>
+	</div>
+
+	<div class="col u-gap-8">
+		<span class="field-label">PERÍODO DA BUSCA</span>
+		<div class="row u-gap-8 u-wrap">
+			<span class="select-wrap"><select class="select" id="purgeDays" aria-label="Período da busca" data-change="purge_window_changed">
+				<option value="1">Últimas 24 horas</option>
+				<option value="3">Últimos 3 dias</option>
+				<option value="7" selected>Últimos 7 dias</option>
+				<option value="14">Últimos 14 dias</option>
+				<option value="30">Últimos 30 dias</option>
+				<option value="custom">Personalizado</option>
+			</select></span>
+			<input class="input mono hidden" id="purgeStart" type="datetime-local" aria-label="Início da busca" data-change="purge_window_changed">
+			<input class="input mono hidden" id="purgeEnd" type="datetime-local" aria-label="Fim da busca" data-change="purge_window_changed">
+		</div>
+		<span class="field-hint">O Defender guarda 30 dias de eventos de e-mail: antes disso a busca não alcança.</span>
+	</div>
+
+	<div class="col hidden u-gap-10" id="purgePreview"></div>
+
+	<div class="row hidden u-gap-8" id="purgeConfirmRow">
+		<div class="check" id="purgeConfirm" aria-labelledby="purgeConfirmLabel" data-click="toggle_purge_confirm">
+			<svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1.6 5.2l2.1 2.1L8.4 2.6"></path></svg>
+		</div>
+		<span class="check-label" id="purgeConfirmLabel" data-click="toggle_purge_confirm"></span>
+	</div>
+
+	<div class="col hidden u-gap-7" id="purgeResults"></div>
+
+	<div class="modal-foot">
+		<span class="status grow" id="purgeStatus"></span>
+		<button class="btn secondary" type="button" data-click="close_modal">Fechar</button>
+		<button class="btn secondary" type="button" id="purgePreviewBtn" data-click="run_purge_preview">Consultar</button>
+		<button class="btn danger hidden" type="button" id="purgeRunBtn" data-click="run_purge">Expurgar</button>
 	</div>
 </div>
 

@@ -9,10 +9,13 @@
 #   4. waits for the web interface and points you at the admin bootstrap
 #
 # Safe to re-run: nothing already configured is overwritten.
+#
+# Lives in docker/ but works from the repository root (the paths below are
+# relative to it), so it runs the same from anywhere: ./docker/setup.sh
 
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 REPO_ROOT="$(pwd)"
 ENV_FILE="docker/.env"
 SERVICE="bluephish"
@@ -31,7 +34,7 @@ docker compose version >/dev/null 2>&1 || { echo "the 'docker compose' plugin is
 if ! DOCKER_ERROR="$(docker info 2>&1 >/dev/null)"; then
 	if grep -qi 'permission denied' <<< "$DOCKER_ERROR"; then
 		echo "Docker is running, but this user ($(id -un)) may not talk to it: permission denied on the Docker socket."
-		echo "Either run this script with sudo (sudo ./setup.sh, and sudo in front of the docker commands afterwards),"
+		echo "Either run this script with sudo (sudo ./docker/setup.sh, and sudo in front of the docker commands afterwards),"
 		echo "or add the user to the 'docker' group and log in again (sudo usermod -aG docker $(id -un))."
 		echo "Membership of that group is equivalent to root on this machine."
 	else

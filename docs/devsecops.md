@@ -11,7 +11,7 @@ recebe esta esteira por aqui.
 | `python-app.yml` | ThePhish app (Python 3.14) | flake8 (E9, F63, F7, F82), compilação, suíte inteira, cobertura ≥ 58% (linha de base: 60%) | flake8 completo, `coverage.xml` |
 | `python-app.yml` | Docker image | build da imagem, suíte dentro dela | Trivy da imagem, SBOM CycloneDX da imagem |
 | `security.yml` | Segredos | gitleaks no histórico inteiro | — |
-| `security.yml` | SAST | Bandit (severidade e confiança altas), Semgrep com as regras de `.semgrep/` | Bandit completo, Semgrep `p/python` e `p/flask` |
+| `security.yml` | SAST | Bandit (severidade e confiança altas), Semgrep com as regras de `tools/semgrep/` | Bandit completo, Semgrep `p/python` e `p/flask` |
 | `security.yml` | SCA, IaC | Trivy fs (dependências, Dockerfiles, segredos) ALTA/CRÍTICA fora da linha de base; hadolint | Trivy fs completo, SBOM CycloneDX do código |
 
 Os dois rodam em push na `main` e em `agent/**`, e em PR para a `main`. O de
@@ -33,13 +33,13 @@ aparece sem commit nenhum.
 - **Concorrência**: um push novo cancela a execução anterior da mesma branch, nunca
   na `main`.
 - **Gate que nasce verde sem esconder a dívida**: o que já existia quando o gate
-  entrou está numa linha de base com motivo e prazo (`.trivyignore.yaml`,
-  `.gitleaksignore`); qualquer achado novo bloqueia. Quando o prazo vence, o CI
+  entrou está numa linha de base com motivo e prazo (`tools/trivyignore.yaml`,
+  `tools/gitleaksignore`); qualquer achado novo bloqueia. Quando o prazo vence, o CI
   volta a falhar para obrigar a revisão.
 
 ## Regras do projeto no Semgrep
 
-`.semgrep/bluephish.yml` roda offline e bloqueia:
+`tools/semgrep/bluephish.yml` roda offline e bloqueia:
 
 - `verify=False` fixo no código (a validação TLS só se desliga por destino, na configuração);
 - `yaml.load` sem `SafeLoader`, `pickle`/`marshal`;
@@ -54,7 +54,7 @@ testes, que são o gate mais forte.
 ## Risco aceito (prazo: 28/02/2027)
 
 **Dependências: nenhuma.** Com a migração para o Python 3.14 (27/11/2026) o lock
-foi de 32 ALTA/CRÍTICA para 0, e `.trivyignore.yaml` não tem mais exceção de
+foi de 32 ALTA/CRÍTICA para 0, e `tools/trivyignore.yaml` não tem mais exceção de
 dependência. Duas versões entraram antes do cooldown de 30 dias por correção de
 segurança (dnspython 2.9.2, soupsieve 4.0.0); estão no cabeçalho do lock.
 
@@ -70,12 +70,12 @@ agora é gate: ALTA/CRÍTICA com correção disponível falha o job `Docker imag
 ## Achados de segredo
 
 O job `Segredos (gitleaks, histórico inteiro)` varre todos os commits. Achados já triados
-(falsos positivos, com o motivo) ficam em `.gitleaksignore`. Um achado real não vai para essa
+(falsos positivos, com o motivo) ficam em `tools/gitleaksignore`. Um achado real não vai para essa
 lista: a credencial é trocada na origem antes, e só então o achado é anotado.
 
 Nenhum arquivo de configuração versionado carrega chave real: os de serviços de terceiros
 (TheHive, Cortex) saíram do repositório, e as chaves da aplicação (chave mestra do cofre,
-senha do PostgreSQL) são geradas pelo `setup.sh` em `docker/secrets/`, que o git ignora.
+senha do PostgreSQL) são geradas pelo `docker/setup.sh` em `docker/secrets/`, que o git ignora.
 
 ## Recomendações não aplicadas (precisam do dono do repositório)
 
@@ -86,7 +86,7 @@ Proteção da `main` (Settings → Branches, ou Rulesets):
   `Segredos (gitleaks, histórico inteiro)`, `SAST (Bandit e Semgrep)` e
   `SCA, IaC e segredos no código (Trivy)`, com a branch atualizada;
 - bloquear force-push e exclusão da `main`; exigir histórico linear se preferir squash;
-- ligar o relato privado de vulnerabilidades (Settings → Security), que o `SECURITY.md` cita.
+- ligar o relato privado de vulnerabilidades (Settings → Security), que o `.github/SECURITY.md` cita.
 
 O que depende de plano pago no GitHub, num repositório privado:
 
@@ -95,7 +95,7 @@ O que depende de plano pago no GitHub, num repositório privado:
 - **Attestations de build (`actions/attest-build-provenance`)** em repositório privado
   exigem GitHub Enterprise Cloud.
 - **Assinatura com cosign** só faz sentido quando a imagem for publicada num registro
-  (GHCR). Hoje ela é construída no servidor pelo `setup.sh`. Quando publicar: cosign
+  (GHCR). Hoje ela é construída no servidor pelo `docker/setup.sh`. Quando publicar: cosign
   keyless por OIDC (`id-token: write` só nesse job) e attestation do SBOM.
 
 O Python foi do 3.8 (EOL) para o 3.14, a minor mais recente já madura (suporte de
@@ -106,7 +106,7 @@ dependências compiladas existirem.
 
 ```
 docker run --rm -v "$PWD:/repo" -w /repo --entrypoint sh zricethezav/gitleaks:v8.24.3 -c 'git config --global --add safe.directory /repo && gitleaks git --redact /repo'
-docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.62.1 fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignorefile .trivyignore.yaml /src
-docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.131.0 semgrep scan --metrics=off --config .semgrep/ --error --exclude 'test_*.py' app
+docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.62.1 fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignorefile tools/trivyignore.yaml /src
+docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.131.0 semgrep scan --metrics=off --config tools/semgrep/ --error --exclude 'test_*.py' app
 pip install bandit==1.8.6 && bandit -q -r app -x 'app/test_*.py' -lll -iii
 ```

@@ -14,7 +14,7 @@
 # nenhum dos dois está na rede do outro.
 #
 # A senha do banco é um secret em arquivo (./secrets/db.password, gerado pelo
-# ../setup.sh), lido pelo Postgres em POSTGRES_PASSWORD_FILE e pela API em
+# ./setup.sh), lido pelo Postgres em POSTGRES_PASSWORD_FILE e pela API em
 # BLUEPHISH_DB_PASSWORD_FILE; nunca uma variável de ambiente. Uma instalação que
 # vinha do SQLite migra sozinha na primeira subida (app/database.py), com cópia
 # de segurança do arquivo antigo em ./vol/thephish_data.

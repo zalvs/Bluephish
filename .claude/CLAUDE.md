@@ -47,7 +47,7 @@ estrutural e **perde** os nós de doutrina descritos abaixo.
    causaram incidente neste deploy e falham *em silêncio*: CSP sem inline JS nem style="" (§4.5, §7.4),
    `eventlet.monkey_patch()` antes de qualquer import (§7.5) e todo módulo listado em
    `logging_conf.json` (§7.3). Se sua mudança toca qualquer uma dessas
-   superfícies, leia a seção correspondente de `BLUEPHISH_ARCHITECTURE.md` antes de editar.
+   superfícies, leia a seção correspondente de `docs/BLUEPHISH_ARCHITECTURE.md` antes de editar.
 
    Duas outras falham pior, porque falham *mentindo*:
 
@@ -100,7 +100,7 @@ estrutural e **perde** os nós de doutrina descritos abaixo.
    servidor, em toda rota: esconder um botão nunca é o controle.
 
 4. **God nodes** — os nós mais conectados. Mexer neles propaga longe. Hoje o campeão é o
-   próprio `BLUEPHISH_ARCHITECTURE.md`: ele é a fonte de verdade sobre por quê
+   próprio `docs/BLUEPHISH_ARCHITECTURE.md`: ele é a fonte de verdade sobre por quê
    as decisões são o que são, e o grafo liga cada decisão ao código que a implementa.
 
 5. **Nós de racional (`file_type: rationale`).** Antes de "simplificar" algo, procure se
@@ -136,14 +136,14 @@ A aplicação é a API (`docker/docker-compose.yml`, serviço `bluephish`) atrá
 (`vhost`, a única entrada, e `frontend`), com o banco PostgreSQL num contêiner próprio (`db`,
 rede interna `data`, só a API alcança). Sem `BLUEPHISH_DB_HOST` (testes, fora do compose) o banco
 é o SQLite de antes (`app/database.py`). TheHive e MISP são integrações opcionais, instaladas à parte
-([`docs/integracoes/thehive.md`](docs/integracoes/thehive.md)): o destino TheHive continua
+([`docs/integracoes/thehive.md`](../docs/integracoes/thehive.md)): o destino TheHive continua
 existindo no código, e as regras acima sobre as telas de histórico e sobre a cadeia SSRF
 continuam valendo para ele.
 
 Referência de arquitetura, RBAC, rotas e armadilhas conhecidas:
-[`BLUEPHISH_ARCHITECTURE.md`](BLUEPHISH_ARCHITECTURE.md). Instalação e operação:
-[`README.md`](README.md). O que o handoff pede e ainda não existe: [`ROADMAP.md`](ROADMAP.md).
+[`BLUEPHISH_ARCHITECTURE.md`](../docs/BLUEPHISH_ARCHITECTURE.md). Instalação e operação:
+[`README.md`](../README.md). O que o handoff pede e ainda não existe: [`ROADMAP.md`](../docs/ROADMAP.md).
 
 **Não invente dado na interface.** Painel sem dado real recebe estado vazio explícito,
-nunca um número de exemplo — a razão está em `ROADMAP.md` e é a regra mais fácil de
+nunca um número de exemplo — a razão está em `docs/ROADMAP.md` e é a regra mais fácil de
 quebrar sem perceber.

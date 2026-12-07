@@ -102,7 +102,7 @@ From the repository root, take a backup (next section) and then:
 
 ```bash
 git pull --ff-only
-./setup.sh
+./docker/setup.sh
 ```
 
 `setup.sh` only creates what is missing (the vault master key and the database password, in
@@ -145,7 +145,7 @@ git update-index --skip-worktree $F    # 4. lock the file again
    open(path, 'w', encoding='utf-8').write(json.dumps(merge(new, mine), indent='\t'))
    PYEOF
    ```
-6. Run `./setup.sh` again. In 2.0 the configuration secrets move into the vault
+6. Run `./docker/setup.sh` again. In 2.0 the configuration secrets move into the vault
    (`manage.py vault-seal` does it by hand).
 
 ## How do I back up and restore?
@@ -175,7 +175,7 @@ tar czf bluephish-secrets-$(date +%F).tar.gz docker/secrets
 ```
 
 **Restore** on a new installation (after `git clone`), from the repository root: extract both
-archives and run `./setup.sh`. It overwrites nothing, so it just starts the stack on the
+archives and run `./docker/setup.sh`. It overwrites nothing, so it just starts the stack on the
 restored data. Keep the backups off the machine: they contain credentials.
 
 ## Where are the data and the logs?

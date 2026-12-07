@@ -8,9 +8,9 @@ The product's interface is branded **BluePhish**; the service, the container and
 `thephish` name ([§2](BLUEPHISH_ARCHITECTURE.md#2-folder-structure)). The *why* behind each design choice lives in
 [`BLUEPHISH_ARCHITECTURE.md`](BLUEPHISH_ARCHITECTURE.md); the diagrams link to the section that explains them.
 
-> **Bluephish 2.0:** the deployment (2) and data model (13) diagrams still show the 1.x stack, one
+> **Since Bluephish 2.0:** the deployment (2) and data model (13) diagrams still show the 1.x stack, one
 > container and SQLite. 2.0 runs four containers (vhost, frontend, API and PostgreSQL) on separate
-> networks; [`docker/README.md`](docker/README.md) describes it.
+> networks; [`docker/README.md`](../docker/README.md) describes it.
 
 ## Contents
 

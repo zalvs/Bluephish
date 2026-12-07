@@ -15,7 +15,8 @@ Onde achar cada tela, no **menu lateral**:
 | **Minha conta** (trocar a própria senha) | grupo **SISTEMA** |
 
 Índice: [1. Caixa de e-mail](#1-caixa-de-e-mail) · [2. IA e análise automática](#2-ia-e-análise-automática) ·
-[3. Destinos e analisadores](#3-destinos-e-analisadores) · [4. Caso e whitelist](#4-caso-e-whitelist)
+[3. Destinos e analisadores](#3-destinos-e-analisadores) · [4. Caso e whitelist](#4-caso-e-whitelist) ·
+[5. Expurgo de e-mails entregues](#5-expurgo-de-e-mails-entregues)
 
 ## 1. Caixa de e-mail
 
@@ -204,3 +205,83 @@ quatro variações de evasão (userinfo antes do `@`, o domínio como sufixo de 
 no fragmento, o domínio na query) também casaria. **Testar** passa as URLs coladas pelo
 casador de verdade e mostra o host normalizado ao lado de cada uma, que é como
 `nf.empresa.com.br@evil.com` se revela como uma visita a evil.com.
+
+## 5. Expurgo de e-mails entregues
+
+*Novo na 3.0.* Bloquear um indicador impede a próxima mensagem; o expurgo tira da caixa de
+cada destinatário as cópias que **já foram entregues**. Num caso aberto em **E-mails
+analisados**, o botão **Expurgar no EOP** procura no Microsoft Defender os e-mails entregues
+com os indicadores do caso e os move para os **Itens Recuperáveis** de cada caixa. É uma
+exclusão reversível (*soft delete*), desfeita pelo portal do Defender.
+
+### O que o tenant precisa
+
+- **Microsoft Defender for Office 365 Plano 2**, incluído no Microsoft 365 E5. Sem ele o
+  Graph responde "Invalid subscription", e a tela diz que é licença.
+- Um **registro de aplicativo no Entra ID** com duas **permissões de aplicativo** do Microsoft
+  Graph e **consentimento do administrador**:
+
+  | Permissão | Para quê |
+  |---|---|
+  | `ThreatHunting.Read.All` | Procurar as cópias pelo *advanced hunting* (`EmailEvents` e `EmailUrlInfo`) |
+  | `SecurityAnalyzedMessage.ReadWrite.All` | Mover as cópias para os Itens Recuperáveis |
+
+  Pode ser o mesmo aplicativo da caixa do Microsoft 365 (com as duas permissões a mais) ou
+  um só para isso. Um aplicativo separado é mais seguro: quem rouba a credencial da caixa
+  não ganha o poder de apagar e-mails do tenant inteiro.
+
+A remediação usa um endpoint **beta** do Microsoft Graph
+(`/beta/security/collaboration/analyzedEmails/remediate`). A Microsoft pode mudá-lo sem
+aviso; se o expurgo passar a falhar depois de funcionar, a mensagem de erro traz a resposta
+do Graph.
+
+### Como ligar
+
+1. No Entra ID, crie o aplicativo (ou use o da caixa), acrescente as duas permissões acima
+   em **Permissões de API → Microsoft Graph → Permissões de aplicativo** e clique em
+   **Conceder consentimento do administrador**. Crie um segredo do cliente.
+2. No Bluephish, abra **ADMINISTRAÇÃO → Integrações → Bloqueio**. Em **Expurgo de e-mails
+   entregues**, no cartão **Microsoft Defender for Office 365**, clique em **Configurar**.
+3. Preencha **TENANT ID**, **CLIENT ID** e **CLIENT SECRET** e ligue **Habilitar expurgo**.
+4. **Testar conexão** faz uma busca de um dia e uma leitura dos e-mails analisados, com o que
+   está na tela, sem expurgar nada. Ele diz qual das duas permissões falta.
+5. Clique em **Salvar**. O segredo vai para o cofre e nunca volta para a tela: um campo vazio
+   ao salvar mantém o valor guardado.
+
+Só `admin` e `global_admin` veem o botão no caso, consultam, expurgam e salvam ou testam
+esta configuração. Um perfil de acesso pode tirar essa ação de um admin, nunca dá-la a um
+analista. Configuração, teste, consulta e expurgo vão para a trilha de auditoria, com o
+usuário.
+
+### Como usar
+
+1. Abra o caso em **E-mails analisados** e clique em **Expurgar no EOP**.
+2. Marque os **indicadores**: URLs, domínios de URL e o remetente do caso. Só os
+   observáveis do caso são oferecidos, e o servidor recusa qualquer outro. Um domínio pega
+   também os subdomínios dele.
+3. Escolha o **período da busca**: 24 horas, 3, 7, 14 ou 30 dias, ou um intervalo
+   personalizado. O Defender guarda 30 dias de eventos de e-mail; um início anterior a isso
+   é recusado com esse motivo, em vez de voltar vazio como se nada tivesse sido entregue.
+4. Clique em **Consultar**. A prévia mostra os números reais: e-mails distintos, cópias (uma
+   por caixa), remetentes, destinatários e assuntos. Um remetente que o Defender não
+   registrou aparece como **desconhecido**, contado à parte, nunca como zero. As cópias que
+   já saíram da caixa (quarentena, bloqueadas) e a própria caixa monitorada ficam de fora.
+5. Confira e marque a **confirmação**. Clique em **Expurgar**.
+
+O expurgo aplica **exatamente** as cópias da prévia: nada é consultado de novo entre as
+duas etapas. A prévia vale por 15 minutos e só para quem a fez, naquele caso. Acima de 2.000
+cópias a lista vem truncada (a tela mostra "≥") e o expurgo não é oferecido: refine os
+indicadores ou o período. As cópias vão em lotes de 100, e cada lote vira uma entrada na
+**Central de ações** do Defender. A tela diz "enviado", não "expurgado", porque o Graph
+aceita o pedido e a remoção roda depois.
+
+> ⚠️ **Cuidado com indicador de uso amplo.** Os indicadores vêm de um e-mail escrito por
+> quem atacou. Um phishing que cita `microsoft.com`, o domínio da sua empresa ou um
+> remetente interno falsificado transforma esses valores em indicadores do caso. Expurgar
+> por eles apagaria e-mails legítimos. A tela marca esses indicadores, avisa de novo na
+> prévia e na confirmação, e a auditoria registra que o expurgo foi feito com eles.
+> Prefira a URL exata.
+
+Uma limitação conhecida: a caixa monitorada é reconhecida pelo endereço configurado, e um
+alias dela não é. Se as denúncias chegam por um alias, confira a lista de destinatários na
+prévia antes de expurgar.
